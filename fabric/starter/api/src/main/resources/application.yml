@@ -1,0 +1,17 @@
+server:
+  port: 8080
+
+# Defaults act as ManufacturerMSP / Elena (role=manufacturer).
+# Paths are resolved relative to the api/ directory when running "mvn spring-boot:run" there.
+# Every value can be overridden with an environment variable thanks to Spring relaxed binding,
+# e.g. FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
+# FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CHANNEL_NAME, FABRIC_CHAINCODE_NAME, SERVER_PORT.
+fabric:
+  msp-id: ManufacturerMSP
+  peer-endpoint: localhost:7051
+  override-auth: peer0.manufacturer.example.com
+  tls-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt
+  user-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/signcerts/elena@manufacturer.example.com-cert.pem
+  private-key-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/keystore/priv_sk
+  channel-name: supplychain-channel
+  chaincode-name: supplychain-java

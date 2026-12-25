@@ -1,0 +1,20 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Fabric local deployment generated artifacts (crypto/private keys/channel state)
+fabric/network/organizations/
+fabric/network/channel-artifacts/
+fabric/network/ccaas-package/
+fabric/network/ccaas.env
+
+# Gradle/Maven local build outputs
+.gradle/
+**/.gradle/
+**/build/
+**/target/

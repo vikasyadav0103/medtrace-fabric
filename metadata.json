@@ -1,0 +1,6 @@
+{
+  "name": "FabricLedger",
+  "description": "Interactive Hyperledger Fabric supply chain simulator and exportable Java 17 chaincode and Spring Boot Gateway starter kit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
