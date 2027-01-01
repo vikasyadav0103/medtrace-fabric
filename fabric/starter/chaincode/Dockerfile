@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Builds the FabricLedger shadow JAR and runs the generated Java contract as a
 # Chaincode-as-a-Service (CCAAS) gRPC server. The peer connects to port 9999.
 FROM gradle:8.10.2-jdk17 AS build

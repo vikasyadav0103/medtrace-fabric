@@ -628,12 +628,16 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.InvalidKeyException;
 import java.security.PrivateKey;
+import java.security.cert.CRLException;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.concurrent.TimeUnit;
 
@@ -646,6 +650,7 @@ public class FabricGatewayConfig {
     @Value("\${fabric.tls-cert-path}") private String tlsCertPath;
     @Value("\${fabric.user-cert-path}") private String userCertPath;
     @Value("\${fabric.private-key-path}") private String privateKeyPath;
+    @Value("\${fabric.crl-path}") private String crlPath;
     @Value("\${fabric.channel-name}") private String channelName;
     @Value("\${fabric.chaincode-name}") private String chaincodeName;
 
@@ -661,11 +666,12 @@ public class FabricGatewayConfig {
 
     @Bean(destroyMethod = "close")
     public Gateway fabricGateway(ManagedChannel channel)
-            throws IOException, CertificateException, InvalidKeyException {
+            throws IOException, CertificateException, CRLException, InvalidKeyException {
         try (Reader certReader = Files.newBufferedReader(Path.of(userCertPath));
              Reader keyReader = Files.newBufferedReader(Path.of(privateKeyPath))) {
             X509Certificate cert = Identities.readX509Certificate(certReader);
             PrivateKey key = Identities.readPrivateKey(keyReader);
+            assertNotRevoked(cert);
             Identity identity = new X509Identity(mspId, cert);
             Signer signer = Signers.newPrivateKeySigner(key);
 
@@ -679,9 +685,124 @@ public class FabricGatewayConfig {
         }
     }
 
+    private void assertNotRevoked(X509Certificate cert) throws IOException, CertificateException, CRLException {
+        if (crlPath == null || crlPath.isBlank()) {
+            return;
+        }
+        Path path = Path.of(crlPath);
+        if (!Files.isRegularFile(path)) {
+            throw new CertificateException("Configured Fabric CRL file not found: " + crlPath);
+        }
+        try (InputStream in = Files.newInputStream(path)) {
+            X509CRL crl = (X509CRL) CertificateFactory.getInstance("X.509").generateCRL(in);
+            if (crl.isRevoked(cert)) {
+                throw new CertificateException("Configured Fabric identity certificate is revoked in CRL: " + crlPath);
+            }
+        }
+    }
+
     @Bean
     public Contract supplyChainContract(Gateway gateway) {
         return gateway.getNetwork(channelName).getContract(chaincodeName);
+    }
+}
+`,
+    },
+    {
+      path: `api/src/main/java/${pkgPath}/api/SecurityConfig.java`,
+      name: 'SecurityConfig.java',
+      folder: 'Spring Boot API',
+      language: 'java',
+      description: 'HTTP Basic caller authentication and edge role checks with JSON 401/403 responses (defense in depth before chaincode RBAC).',
+      content: `package ${pkg}.api;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
+import org.springframework.security.web.SecurityFilterChain;
+
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
+@Configuration
+@EnableMethodSecurity
+public class SecurityConfig {
+
+    private static final Set<String> ALLOWED_ROLES = Set.of("manufacturer", "logistics", "retailer", "auditor");
+
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+    }
+
+    @Bean
+    public UserDetailsService userDetailsService(
+            @Value("\${app.security.username}") String username,
+            @Value("\${app.security.password}") String password,
+            @Value("\${app.security.role}") String role) {
+        String normalizedUser = username.trim();
+        String normalizedRole = role.trim().toLowerCase();
+        if (normalizedUser.isEmpty()) {
+            throw new IllegalStateException("app.security.username must not be blank");
+        }
+        if (!ALLOWED_ROLES.contains(normalizedRole)) {
+            throw new IllegalStateException("app.security.role must be one of " + ALLOWED_ROLES + ", got: " + role);
+        }
+        if (!password.startsWith("{") || password.indexOf('}') < 2) {
+            throw new IllegalStateException(
+                    "app.security.password must be an encoded Spring Security password (for example {bcrypt}$2a$10$...); plaintext is not allowed");
+        }
+        UserDetails user = User.withUsername(normalizedUser)
+                .password(password)
+                .roles(normalizedRole.toUpperCase())
+                .build();
+        return new InMemoryUserDetailsManager(user);
+    }
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+        http
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .httpBasic(Customizer.withDefaults())
+                .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((request, response, exception) -> {
+                            response.setHeader("WWW-Authenticate", "Basic realm=\\"FabricLedger\\"");
+                            writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
+                                    "Unauthorized", "Authentication required: send HTTP Basic credentials.");
+                        })
+                        .accessDeniedHandler((request, response, exception) ->
+                                writeError(response, objectMapper, HttpServletResponse.SC_FORBIDDEN,
+                                        "Forbidden",
+                                        "ACCESS_DENIED_ROLE: authenticated user lacks the app role required for this operation.")));
+        return http.build();
+    }
+
+    private static void writeError(HttpServletResponse response, ObjectMapper objectMapper,
+                                   int status, String error, String message) throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("status", status);
+        body.put("error", error);
+        body.put("message", message);
+        response.setStatus(status);
+        response.setContentType("application/json");
+        objectMapper.writeValue(response.getOutputStream(), body);
     }
 }
 `,
@@ -700,6 +821,7 @@ import org.hyperledger.fabric.client.GatewayException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
@@ -733,6 +855,7 @@ public class AssetController {
         return json(contract.evaluateTransaction("getAssetHistory", id));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> createLot(@RequestBody CreateLotReq r) throws GatewayException, CommitException {
         byte[] res = contract.submitTransaction(
@@ -745,6 +868,7 @@ public class AssetController {
                 .body(new String(res, StandardCharsets.UTF_8));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(value = "/{id}/dispatch", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> dispatch(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -752,6 +876,7 @@ public class AssetController {
                 "dispatchToCarrier", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('LOGISTICS')")
     @PostMapping(value = "/{id}/checkpoint", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> checkpoint(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -759,6 +884,7 @@ public class AssetController {
                 "logCheckpoint", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('LOGISTICS') or hasRole('RETAILER')")
     @PostMapping(value = "/{id}/flag-excursion", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> flagExcursion(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -766,6 +892,7 @@ public class AssetController {
                 "flagExcursion", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('RETAILER')")
     @PostMapping(value = "/{id}/deliver", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> deliver(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -773,6 +900,7 @@ public class AssetController {
                 "confirmDelivery", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(value = "/{id}/recall", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> recall(@PathVariable String id,
                                          @RequestBody(required = false) RecallReq r)
@@ -866,11 +994,13 @@ public class AssetController {
       content: `server:
   port: 8080
 
-# Defaults act as ManufacturerMSP / Elena (role=manufacturer).
+# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with local HTTP Basic
+# credentials (username elena, demo password elena-pw; bcrypt hash below).
 # Paths are resolved relative to the api/ directory when running "mvn spring-boot:run" there.
 # Every value can be overridden with an environment variable thanks to Spring relaxed binding,
 # e.g. FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
-# FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CHANNEL_NAME, FABRIC_CHAINCODE_NAME, SERVER_PORT.
+# FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CRL_PATH, FABRIC_CHANNEL_NAME,
+# FABRIC_CHAINCODE_NAME, APP_SECURITY_USERNAME, APP_SECURITY_PASSWORD, APP_SECURITY_ROLE, SERVER_PORT.
 fabric:
   msp-id: ManufacturerMSP
   peer-endpoint: localhost:7051
@@ -878,8 +1008,20 @@ fabric:
   tls-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt
   user-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/signcerts/elena@manufacturer.example.com-cert.pem
   private-key-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/keystore/priv_sk
+  # Optional PEM CRL file. When set, startup fails if user-cert-path is listed as revoked.
+  # Leave empty to disable the local startup revocation check.
+  crl-path: ''
   channel-name: ${ch}
   chaincode-name: ${cc}
+
+# HTTP Basic caller credential for this API process. Replace this demo credential in
+# real deployments. The password must be a Spring Security encoded value with an id
+# prefix, for example "{bcrypt}" followed by a bcrypt hash; plaintext is rejected at startup.
+app:
+  security:
+    username: elena
+    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
+    role: manufacturer
 `,
     },
     {
@@ -912,6 +1054,10 @@ fabric:
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
         <dependency>
             <groupId>org.hyperledger.fabric</groupId>
@@ -949,7 +1095,7 @@ Generated for Java ${javaVer} LTS, Hyperledger Fabric 2.5, and Spring Boot 3.3.
 This bundle is the runnable companion to the FabricLedger simulator:
 
 - \`chaincode/\` — Fabric Contract API chaincode (Java, Genson) with six transactions, MSPID checks, X.509 \`role\` attribute RBAC, and custody/state guards.
-- \`api/\` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK.
+- \`api/\` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK, with HTTP Basic caller authentication and edge role checks (defense in depth on top of chaincode RBAC).
 - \`README.md\` — setup, deployment, and API usage.
 
 ## 1. Prerequisites
@@ -1077,8 +1223,15 @@ fabric:
   tls-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt
   user-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/signcerts/elena@manufacturer.example.com-cert.pem
   private-key-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/keystore/priv_sk
+  crl-path: ''
   channel-name: ${ch}
   chaincode-name: ${cc}
+
+app:
+  security:
+    username: elena
+    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
+    role: manufacturer
 \`\`\`
 
 Paths are resolved relative to the \`api/\` directory when you run Maven there. Start the API:
@@ -1090,7 +1243,11 @@ mvn spring-boot:run
 mvn -DskipTests package && java -jar target/fabric-coldchain-api-1.2.0.jar
 \`\`\`
 
-Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: \`FABRIC_MSP_ID\`, \`FABRIC_PEER_ENDPOINT\`, \`FABRIC_OVERRIDE_AUTH\`, \`FABRIC_TLS_CERT_PATH\`, \`FABRIC_USER_CERT_PATH\`, \`FABRIC_PRIVATE_KEY_PATH\`, \`FABRIC_CHANNEL_NAME\`, \`FABRIC_CHAINCODE_NAME\`, and \`SERVER_PORT\`.
+Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: \`FABRIC_MSP_ID\`, \`FABRIC_PEER_ENDPOINT\`, \`FABRIC_OVERRIDE_AUTH\`, \`FABRIC_TLS_CERT_PATH\`, \`FABRIC_USER_CERT_PATH\`, \`FABRIC_PRIVATE_KEY_PATH\`, \`FABRIC_CRL_PATH\`, \`FABRIC_CHANNEL_NAME\`, \`FABRIC_CHAINCODE_NAME\`, \`APP_SECURITY_USERNAME\`, \`APP_SECURITY_PASSWORD\`, \`APP_SECURITY_ROLE\`, and \`SERVER_PORT\`.
+
+**API caller authentication and edge authorization.** The starter enables stateless HTTP Basic authentication (\`spring-boot-starter-security\`) in \`SecurityConfig.java\`. Every request must send credentials for the single user configured for that API process (\`APP_SECURITY_USERNAME\`, \`APP_SECURITY_PASSWORD\`, \`APP_SECURITY_ROLE\`). The password must be an encoded Spring Security value with an id prefix such as \`{bcrypt}$2a$10$...\`; plaintext is rejected at startup. The default YAML hash is the local demo credential \`elena:elena-pw\`; replace it. Missing or wrong credentials return JSON \`401\` (\`WWW-Authenticate: Basic realm="FabricLedger"\`), and an authenticated user whose app role is not allowed for a write endpoint gets JSON \`403\` with \`ACCESS_DENIED_ROLE\` before the chaincode is called. Endpoint roles mirror the chaincode: create/dispatch/recall require \`manufacturer\`, checkpoint requires \`logistics\`, flag-excursion requires \`logistics\` or \`retailer\`, deliver requires \`retailer\`, and all read endpoints require any authenticated user. The chaincode still enforces MSP + X.509 \`role\` independently; HTTP Basic without TLS is for local development only.
+
+**Revocation check at startup.** When \`fabric.crl-path\` (\`FABRIC_CRL_PATH\`) points at a PEM CRL, \`FabricGatewayConfig\` refuses to start the API if the configured \`fabric.user-cert-path\` certificate is listed as revoked. Leave it empty to disable the local check. This catches a revoked API identity at the edge; peers also require the CRL to be in the channel MSP configuration before they reject the revoked certificate on-chain.
 
 One API process authenticates as exactly one Fabric identity. To act as another role, start another instance on a different port with that user's certificate, key, MSP, peer endpoint, and TLS hostname override. For example, LogisticsMSP / Marcus on port 8081:
 
@@ -1131,15 +1288,18 @@ Base URL: \`http://localhost:8080\` (or \`SERVER_PORT\`). Every endpoint produce
 | POST | \`/api/shipments/{id}/deliver\` | \`confirmDelivery\` | \`RetailerMSP\` + \`role=retailer\` | \`{"location","temperatureC"}\` |
 | POST | \`/api/shipments/{id}/recall\` | \`recallAsset\` | \`ManufacturerMSP\` + \`role=manufacturer\` | optional \`{"location"}\` (defaults to the lot's current location) |
 
-Example session with three API instances: \`$MFG\` on port 8080 (ManufacturerMSP), \`$LOG\` on port 8081 (LogisticsMSP), and \`$RET\` on port 8082 (RetailerMSP).
+Example session with three API instances: \`$MFG\` on port 8080 (ManufacturerMSP, demo Basic user \`elena:elena-pw\`), \`$LOG\` on port 8081 (LogisticsMSP, demo \`marcus:marcus-pw\`), and \`$RET\` on port 8082 (RetailerMSP, demo \`priya:priya-pw\`).
 
 \`\`\`bash
 MFG=http://localhost:8080
 LOG=http://localhost:8081
 RET=http://localhost:8082
 
+# Unauthenticated requests are rejected with HTTP 401 (JSON body):
+curl -sS -i "$MFG/api/shipments"
+
 # 1. createAsset (manufacturer)
-curl -sS -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
   "assetId": "LOT-2026-0201",
   "name": "Insulin Vial Crate B1",
   "category": "Cold-Chain Biologics",
@@ -1151,36 +1311,46 @@ curl -sS -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
 }'
 
 # 2. dispatchToCarrier (manufacturer) -> owner LogisticsMSP, status In Transit
-curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \\
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \\
   -d '{"location":"Basel Loading Dock 3","temperatureC":4.1}'
 
 # 3. logCheckpoint (logistics) -> stays In Transit while in range; out-of-range auto-flags Excursion Flagged
-curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
+curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
   -d '{"location":"Gotthard Freight Corridor","temperatureC":3.4}'
 
 # 4a. flagExcursion (logistics while in custody, or retailer for an inbound lot) -> status Excursion Flagged
-curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \\
+curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \\
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 4b. Alternative: logCheckpoint itself auto-flags when the reading is outside [minTempC, maxTempC]
-curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
+curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 5. confirmDelivery (retailer) -> owner RetailerMSP, status Delivered
-curl -sS -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \\
+curl -sS -u priya:priya-pw -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \\
   -d '{"location":"Zurich Central Depot","temperatureC":5.2}'
 
 # 6. recallAsset (manufacturer) -> status Recalled, allowed once from any non-recalled state
-curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \\
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \\
   -d '{"location":"Basel Plant A"}'
 
 # Reads
-curl -sS "$MFG/api/shipments"
-curl -sS "$MFG/api/shipments/LOT-2026-0201"
-curl -sS "$MFG/api/shipments/LOT-2026-0201/history"
+curl -sS -u elena:elena-pw "$MFG/api/shipments"
+curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201"
+curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201/history"
 \`\`\`
 
-## 6. Chaincode State Machine and Error Codes
+HTTP error responses are JSON \`{"status": <http>, "error": "<reason>", "message": "<text>"}\`. Authentication failures return \`401\`; role denials enforced at the API edge return \`403\` with a message containing \`ACCESS_DENIED_ROLE\`; chaincode rejections keep the mapping described above (404/403/409/400); commit failures return \`409\`.
+
+## 6. Identities, Admin Roles, Revocation and Governance
+
+- **No super-admin on the ledger.** The chaincode recognizes only the four business roles (\`manufacturer\`, \`logistics\`, \`retailer\`, \`auditor\`) via MSP + X.509 role attribute. Do not add a ledger super-admin for operational tasks.
+- **Where admin belongs:** each organization's Fabric admin identity (\`Admin@<domain>\`, admin OU) and CA admin credential perform governance out of band (identity registration, channel membership/config updates, chaincode lifecycle approve/commit). Keep CA admin secrets private; anyone who can register identities can mint any \`role\` attribute.
+- **Identity lifecycle with Fabric CA:** register a client with \`--id.attrs 'role=<role>:ecert'\`, enroll it, and use a new identity to change a role (attributes are baked into the certificate).
+- **Offboarding / revocation:** revoke at the CA and regenerate the CRL, e.g. \`FABRIC_CA_CLIENT_HOME=<org-admin-home> fabric-ca-client revoke -e <id.name> --caname ca-<org> --gencrl --tls.certfiles <ca-cert>\` (or \`fabric-ca-client gencrl\`). Point the running API's \`FABRIC_CRL_PATH\` file/mount at the new CRL and restart it so the startup check refuses a revoked certificate. For peers to reject the revoked certificate during endorsement/validation, the CRL must also be added to that organization's MSP config in the channel configuration (channel config update signed by org admins).
+- **API edge credential:** rotate \`APP_SECURITY_PASSWORD\` (new encoded hash) when a caller leaves or changes role. HTTP Basic is a local-development stand-in; production should use OIDC/JWT or mTLS at a TLS-terminating ingress and map the authenticated principal to the Fabric identity.
+
+## 7. Chaincode State Machine and Error Codes
 
 | Transaction | Caller | Allowed from | Result |
 | --- | --- | --- | --- |
@@ -1193,10 +1363,10 @@ curl -sS "$MFG/api/shipments/LOT-2026-0201/history"
 
 Error payload codes returned in \`ChaincodeException\`: \`ACCESS_DENIED_ROLE\`, \`ACCESS_DENIED_OWNER\`, \`ASSET_NOT_FOUND\`, \`ASSET_EXISTS\`, \`INVALID_ARGUMENT\`, \`INVALID_TEMPERATURE_RANGE\`, \`INVALID_STATE\`, \`LOT_RECALLED\`, \`ALREADY_RECALLED\`, \`EXCURSION_ALREADY_FLAGGED\`, \`READ_FAILED\`.
 
-## 7. Security and Limitations
+## 8. Security and Limitations
 
-- **Development starter, not production-hardened.** The REST API has no authentication, authorization, TLS, or CORS policy, and it signs every transaction with one local PEM private key. Do not expose it to untrusted networks.
-- **In production**, terminate TLS at the API, add OAuth2/OIDC or mTLS for callers, store private keys in an HSM or KMS (not an unencrypted file on disk), and issue one identity per human or service with least-privilege \`role\` attributes.
+- **Development starter, not production-hardened.** The API requires HTTP Basic credentials and enforces edge role checks, but it serves plain HTTP, uses a single local demo credential per API process, has no CORS policy, and signs transactions with one local PEM private key. Do not expose it to untrusted networks.
+- **In production**, terminate TLS in front of the API, replace HTTP Basic with OAuth2/OIDC or mTLS and a secret manager, store private keys in an HSM or KMS (not an unencrypted file on disk), issue one identity per human or service with least-privilege \`role\` attributes, and propagate CA CRLs into channel MSP configuration.
 - **RBAC trusts the CA.** The chaincode enforces MSPID + the \`role\` X.509 attribute, so CA registration policy and admin credential protection are part of your security boundary. Role attributes are fixed at enrollment; use a new identity to change a role.
 - **Single identity per API process.** Run separate instances (ports/configuration) to act as different roles; a process configured as ManufacturerMSP cannot perform logistics or retailer transactions.
 - **Four-org topology required.** MSP IDs are hardcoded to ManufacturerMSP, LogisticsMSP, RetailerMSP, and AuditorMSP. Stock test-network is a two-org network and must be adapted, including endorsement policy and deploying/approving on the participating orgs.

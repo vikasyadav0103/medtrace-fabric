@@ -110,6 +110,48 @@ enroll_ca_admin() {
     --tls.certfiles "$CA_ROOT/$org/ca-cert.pem" >/dev/null
 }
 
+peer_org_domain() {
+  case "$1" in
+    manufacturer) echo "manufacturer.example.com" ;;
+    logistics) echo "logistics.example.com" ;;
+    retailer) echo "retailer.example.com" ;;
+    auditor) echo "auditor.example.com" ;;
+    *) return 1 ;;
+  esac
+}
+
+peer_org_msp_id() {
+  case "$1" in
+    manufacturer) echo "ManufacturerMSP" ;;
+    logistics) echo "LogisticsMSP" ;;
+    retailer) echo "RetailerMSP" ;;
+    auditor) echo "AuditorMSP" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Generates a fresh CRL from the org's CA and keeps a canonical copy at
+# $org_root/msp/crls/crl.pem (mounted read-only into that org's Spring Boot API).
+generate_crl() {
+  local org="$1"
+  local org_root="$2"
+  local ca_cert="$CA_ROOT/$org/ca-cert.pem"
+  FABRIC_CA_CLIENT_HOME="$org_root" fabric-ca-client gencrl \
+    --caname "ca-${org}" \
+    --tls.certfiles "$ca_cert" >/dev/null
+  local canonical="$org_root/msp/crls/crl.pem"
+  local found
+  found="$(find "$org_root" -type f -path '*crls*' -name '*.pem' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
+  if [ -z "$found" ]; then
+    die "CRL generation for ${org} did not produce a CRL under ${org_root}"
+  fi
+  if [ "$found" != "$canonical" ]; then
+    mkdir -p "$org_root/msp/crls"
+    cp "$found" "$canonical"
+  fi
+}
+
 register_identity() {
   local org="$1"
   local org_root="$2"

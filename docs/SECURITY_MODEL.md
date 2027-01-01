@@ -52,7 +52,7 @@ How these are actually enforced in the UI:
 - **Shipment action buttons** render only when `canRunAssetAction(asset, role, fn)` is true, which is `getAssetActionRejection(...) === null`.
 - **Tamper test button** renders only when `hasPermission(activeRole, 'tamper_test')` is true and the selected block number is greater than 0 and not already marked `tampered`. Because only Auditor can open the Audit Trail, only Auditor can use it through the UI.
 - **Locked tabs** remain visible in the sidebar with a lock icon; clicking one shows an error toast and does not navigate. Switching to a role that cannot see the current tab redirects to Shipments.
-- The Java Starter Kit's **"Download All (10 files)"** and "Copy"/"Save File" buttons depend on configuration validity, not an extra `export_java` check; tab access is the gate.
+- The Java Starter Kit's **"Download All (11 files)"** and "Copy"/"Save File" buttons depend on configuration validity, not an extra `export_java` check; tab access is the gate.
 
 ## 2. Asset state machine
 
@@ -249,20 +249,21 @@ The app stores `{ assets, blocks, activeRole, policyId }` as JSON in `localStora
 
 The exported starter is a development starting point, documented in detail in [JAVA_STARTER.md](JAVA_STARTER.md). Its security caveats:
 
-- The Spring Boot REST API has **no authentication, authorization, TLS, or CORS policy**. Any caller who can reach it acts as the single Fabric identity configured in its PEM files.
-- One API process loads one identity (certificate + private key from local files). To act as another role, run another process with different env vars; separation between roles depends on how operators run and expose those processes.
-- RBAC in the chaincode trusts `ClientIdentity.getMSPID()` and the CA-issued X.509 `role` attribute. CA registration policy, CA admin credentials, and protection of identity secrets are therefore part of the security boundary. The `role` attribute is fixed at enrollment.
+- The Spring Boot REST API requires **stateless HTTP Basic authentication** (one configured user/password/role per API process, encoded password required) and enforces **edge `@PreAuthorize` role checks** on writes, returning JSON `401`/`403`. It still serves **plain HTTP**, uses demo credentials in local config, has no CORS policy or rate limiting, and signs every transaction with one local PEM private key. Any caller who can reach it and knows the Basic credential acts as that single Fabric identity. HTTP Basic is a local-development stand-in for OAuth2/OIDC or mTLS at a TLS-terminating ingress.
+- One API process loads one identity (certificate + private key from local files). To act as another role, run another process with different env vars; separation between roles depends on how operators run and expose those processes. Edge role checks are defense in depth; chaincode RBAC remains authoritative and is verified directly via peer CLI in the live smoke test.
+- RBAC in the chaincode trusts `ClientIdentity.getMSPID()` and the CA-issued X.509 `role` attribute. CA registration policy, CA admin credentials, and protection of identity secrets are therefore part of the security boundary. The `role` attribute is fixed at enrollment. There is no ledger super-admin; administrative power lives in Fabric org admin identities and CA admin credentials, which are demo values (`admin:adminpw` style) in the local network.
+- Revocation is **two-stage**: the optional startup CRL check in `FabricGatewayConfig` refuses to start an API whose configured certificate is listed in its mounted `FABRIC_CRL_PATH` CRL, and the operator must rotate the API Basic credential. For peers/orderers to reject a revoked certificate during endorsement/validation, the updated CRL must also be added to the org MSP in channel configuration (a signed channel config update); this is not automated by the starter.
 - The chaincode hardcodes `ManufacturerMSP`, `LogisticsMSP`, `RetailerMSP`, and `AuditorMSP`. A stock two-org `fabric-samples/test-network` does not match; a four-org network plus an endorsement policy covering the endorsing orgs is required.
 - Reads (`readAsset`, `getAssetHistory`, history query) are open to any enrolled channel caller; `getAllAssets` visibility filtering is a convenience, not a confidentiality boundary. Use private data collections for confidentiality.
 - `getAllAssets` performs a full range query and `getAssetHistory` reads full key history; add pagination/caching/indexes for larger ledgers.
-- During development the generated starter was compile/build-checked, but it was not run against a live four-organization Fabric network here, so end-to-end Gateway behavior is unverified.
+- On 2027-01-01 the generated starter was run in a live local Docker/WSL four-organization Fabric 2.5 network: authenticated API smoke test 67/67, CA identity create/revoke with CRL startup refusal, and negative endorsement-policy failover (one endorsing peer stopped → writes fail, reads continue, restart recovers). Not verified: channel-MSP CRL propagation, TLS/OIDC production auth, multi-host deployment, or hardening beyond local demo credentials.
 
 ### 7.3 Production hardening checklist
 
 If this project were turned into a real system, the following would be required; none of it is implemented or claimed today:
 
 1. **Deploy real Hyperledger Fabric** with separate organizations, managed CAs, orderers, and peers; deploy the Java chaincode package with a real endorsement policy (the generated README suggests requiring the endorsing orgs, e.g., `AND('ManufacturerMSP.peer','LogisticsMSP.peer','RetailerMSP.peer')`, or `MAJORITY` for development).
-2. **Authenticate API callers** with OAuth2/OIDC or mTLS, authorize each route, terminate TLS, restrict CORS, add rate limits, and use one least-privilege Fabric identity per user or service (preferably via HSM/KMS, not unencrypted PEM files).
+2. **Replace the demo auth** with OAuth2/OIDC or mTLS at a TLS-terminating ingress, keep per-route authorization aligned with chaincode roles, restrict CORS, add rate limits, rotate demo credentials, and use one least-privilege Fabric identity per user or service (preferably via HSM/KMS, not unencrypted PEM files).
 3. **Protect CA administration**: separate CA admin credentials, quorum-controlled registration, audited identity issuance, and key rotation. Remember that `role=<x>:ecert` attributes are embedded in certificates.
 4. **Treat reads as sensitive**: use private data collections for commercial data, restrict gateway access, and do not rely on `getAllAssets` filtering for confidentiality.
 5. **Build real tamper evidence outside the browser**: server-side anchoring/signing of ledger digests, monitoring, and reconciliation between world state and block history rather than trusting client-side storage.

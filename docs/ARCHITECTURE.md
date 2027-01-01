@@ -30,7 +30,7 @@ flowchart LR
 - `src/App.tsx` owns all shared state: `activeTab`, `activeRole`, `policyId`, `peerOnline`, `assets`, `blocks`, `verification`, `lastSimulation`, `selectedBlockNumber`, modal target/mode, `hydrated`, and the toast.
 - `src/lib/fabricEngine.ts` holds the network constants, four organizations, four role personas, permission catalog, endorsement policies, seed ledger, SHA-256 hash helpers, `verifyLedgerIntegrity`, the single-source-of-truth action rules (`getAssetActionRejection`, `deriveTransition`), and `simulateFabricTransaction`.
 - `src/lib/storage.ts` validates untrusted `localStorage` JSON into `PersistedLedgerState`; `src/lib/identifiers.ts` validates and normalizes generator identifiers.
-- `src/data/javaTemplates.ts` builds the 10 starter files.
+- `src/data/javaTemplates.ts` builds the 11 starter files, including `SecurityConfig.java`.
 - Components are presentational plus local UI state (selected lot, modal form, file selection, stage timers).
 
 ```mermaid
@@ -315,4 +315,4 @@ On mount, `init()`:
 
 ## 13. Java starter generator (summary)
 
-`buildJavaStarterFiles(config)` emits 10 files under `chaincode/`, `api/`, and a bundle `README.md`; the UI packages them under `<chaincodeName>-starter/`. Package, group, channel, and chaincode values are normalized inside the generator as well as in the UI. See [JAVA_STARTER.md](JAVA_STARTER.md) for the file list, chaincode rules, REST endpoints, deployment steps, and limitations.
+`buildJavaStarterFiles(config)` emits 11 files under `chaincode/`, `api/`, and a bundle `README.md`; the UI packages them under `<chaincodeName>-starter/`. The generated Spring Boot API includes HTTP Basic caller authentication and edge `@PreAuthorize` role checks (`SecurityConfig.java`, `AssetController.java`) and an optional startup CRL check (`FabricGatewayConfig.java`); chaincode RBAC remains authoritative. Package, group, channel, and chaincode values are normalized inside the generator as well as in the UI. See [JAVA_STARTER.md](JAVA_STARTER.md) for the file list, chaincode rules, REST endpoints, deployment steps, and limitations.

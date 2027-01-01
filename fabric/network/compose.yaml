@@ -346,9 +346,14 @@ services:
       - FABRIC_PEER_ENDPOINT=peer0.manufacturer.example.com:7051
       - FABRIC_OVERRIDE_AUTH=peer0.manufacturer.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/elena@manufacturer.example.com-cert.pem
+      - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
+      - APP_SECURITY_USERNAME=elena
+      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe
+      - APP_SECURITY_ROLE=manufacturer
     volumes:
       - ./organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
+      - ./organizations/peerOrganizations/manufacturer.example.com/msp/crls/crl.pem:/fabric/certs/crl/crl.pem:ro
     ports:
       - "${FABRIC_BIND_IP:-127.0.0.1}:8080:8080"
     networks:
@@ -370,9 +375,14 @@ services:
       - FABRIC_PEER_ENDPOINT=peer0.logistics.example.com:7051
       - FABRIC_OVERRIDE_AUTH=peer0.logistics.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/marcus@logistics.example.com-cert.pem
+      - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
+      - APP_SECURITY_USERNAME=marcus
+      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$8QWscsq9e07t5ju26/VSWe7Ybvu6njzImppHIWIDArbIfzzyYwr8y
+      - APP_SECURITY_ROLE=logistics
     volumes:
       - ./organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/logistics.example.com/peers/peer0.logistics.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
+      - ./organizations/peerOrganizations/logistics.example.com/msp/crls/crl.pem:/fabric/certs/crl/crl.pem:ro
     ports:
       - "${FABRIC_BIND_IP:-127.0.0.1}:8081:8080"
     networks:
@@ -394,9 +404,14 @@ services:
       - FABRIC_PEER_ENDPOINT=peer0.retailer.example.com:7051
       - FABRIC_OVERRIDE_AUTH=peer0.retailer.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/priya@retailer.example.com-cert.pem
+      - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
+      - APP_SECURITY_USERNAME=priya
+      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$Okjr8pySVVLoyOxjo7hP3OOazjfq7P0ZgFK7DGLuQ5BgYEmcj96d6
+      - APP_SECURITY_ROLE=retailer
     volumes:
       - ./organizations/peerOrganizations/retailer.example.com/users/priya@retailer.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/retailer.example.com/peers/peer0.retailer.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
+      - ./organizations/peerOrganizations/retailer.example.com/msp/crls/crl.pem:/fabric/certs/crl/crl.pem:ro
     ports:
       - "${FABRIC_BIND_IP:-127.0.0.1}:8082:8080"
     networks:
@@ -418,9 +433,14 @@ services:
       - FABRIC_PEER_ENDPOINT=peer0.auditor.example.com:7051
       - FABRIC_OVERRIDE_AUTH=peer0.auditor.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/david@auditor.example.com-cert.pem
+      - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
+      - APP_SECURITY_USERNAME=david
+      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$b3XSEy6gDkKkO5aocAi7IO.HdfHDYtw0vE1nVifp5QQJKIa9pGvwa
+      - APP_SECURITY_ROLE=auditor
     volumes:
       - ./organizations/peerOrganizations/auditor.example.com/users/david@auditor.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/auditor.example.com/peers/peer0.auditor.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
+      - ./organizations/peerOrganizations/auditor.example.com/msp/crls/crl.pem:/fabric/certs/crl/crl.pem:ro
     ports:
       - "${FABRIC_BIND_IP:-127.0.0.1}:8083:8080"
     networks:

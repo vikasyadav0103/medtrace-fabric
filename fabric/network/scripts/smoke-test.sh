@@ -27,12 +27,23 @@ fail() {
   printf '        HTTP %s body: %s\n' "$HTTP_CODE" "$RESP" >&2
 }
 
+creds_for_url() {
+  case "$1" in
+    "$M"/*) printf '%s' 'elena:elena-pw' ;;
+    "$L"/*) printf '%s' 'marcus:marcus-pw' ;;
+    "$R"/*) printf '%s' 'priya:priya-pw' ;;
+    "$A"/*) printf '%s' 'david:david-pw' ;;
+    *) return 1 ;;
+  esac
+}
+
 wait_api() {
   local url="$1"
   local label="$2"
+  local creds="$3"
   for _ in $(seq 1 90); do
     local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' "$url" || true)"
+    code="$(curl -s -o /dev/null -w '%{http_code}' -u "$creds" "$url" || true)"
     if [ "$code" = "200" ]; then
       return 0
     fi
@@ -46,10 +57,20 @@ request() {
   local method="$1"
   local url="$2"
   local body="${3:-}"
-  if [ "$method" = "GET" ]; then
-    HTTP_CODE="$(curl -sS -o /tmp/smoke-resp.json -w '%{http_code}' "$url")"
+  local creds
+  if [ "$#" -ge 4 ]; then
+    creds="$4"
   else
-    HTTP_CODE="$(curl -sS -o /tmp/smoke-resp.json -w '%{http_code}' -X "$method" \
+    creds="$(creds_for_url "$url")"
+  fi
+  local args=(-sS -o /tmp/smoke-resp.json -w '%{http_code}')
+  if [ -n "$creds" ]; then
+    args+=(-u "$creds")
+  fi
+  if [ "$method" = "GET" ]; then
+    HTTP_CODE="$(curl "${args[@]}" "$url")"
+  else
+    HTTP_CODE="$(curl "${args[@]}" -X "$method" \
       -H 'Content-Type: application/json' -d "$body" "$url")"
   fi
   RESP="$(cat /tmp/smoke-resp.json)"
@@ -82,17 +103,27 @@ expect_message() {
 }
 
 printf '\nWaiting for all four Spring Boot Gateway APIs...\n'
-wait_api "$M/api/shipments" "Manufacturer"
-wait_api "$L/api/shipments" "Logistics"
-wait_api "$R/api/shipments" "Retailer"
-wait_api "$A/api/shipments" "Auditor"
-printf 'All four APIs are responding.\n'
+wait_api "$M/api/shipments" "Manufacturer" "elena:elena-pw"
+wait_api "$L/api/shipments" "Logistics" "marcus:marcus-pw"
+wait_api "$R/api/shipments" "Retailer" "priya:priya-pw"
+wait_api "$A/api/shipments" "Auditor" "david:david-pw"
+printf 'All four APIs are responding with authentication.\n'
 
 SUFFIX="$(date +%s)"
 LOT_A="LOT-E2E-A-${SUFFIX}"
 LOT_B="LOT-E2E-B-${SUFFIX}"
 
-printf '\n[1] Read endpoints and role-first denial checks\n'
+printf '\n[1] Authentication, edge role checks and read endpoints\n'
+request GET "$M/api/shipments" "" ""
+expect_status 401 "unauthenticated request is rejected"
+expect_message "Authentication required" "401 body explains authentication"
+
+request GET "$M/api/shipments" "" "elena:wrong-pw"
+expect_status 401 "wrong password is rejected"
+
+request GET "$M/api/shipments" "" "marcus:marcus-pw"
+expect_status 401 "another API's credentials are rejected"
+
 for endpoint in "$M" "$L" "$R" "$A"; do
   request GET "$endpoint/api/shipments"
   expect_status 200 "GET shipments ${endpoint}"
@@ -100,18 +131,56 @@ for endpoint in "$M" "$L" "$R" "$A"; do
 done
 
 request POST "$A/api/shipments" "{\"assetId\":\"${LOT_A}\",\"name\":\"Denied\",\"category\":\"Vaccines\",\"quantity\":1,\"location\":\"X\",\"temperatureC\":5,\"minTempC\":2,\"maxTempC\":8}"
-expect_status 403 "Auditor create is denied"
-expect_message "ACCESS_DENIED" "Auditor denial carries chaincode message"
+expect_status 403 "Auditor create is rejected at the API edge"
+expect_message "ACCESS_DENIED_ROLE" "edge role denial returns ACCESS_DENIED_ROLE"
 
 request POST "$L/api/shipments" "{\"assetId\":\"${LOT_A}\",\"name\":\"Denied\",\"category\":\"Vaccines\",\"quantity\":1,\"location\":\"X\",\"temperatureC\":5,\"minTempC\":2,\"maxTempC\":8}"
-expect_status 403 "Logistics create is denied"
+expect_status 403 "Logistics create is rejected at the API edge"
 
-# Role is checked before lot existence, matching the simulator.
+# The edge role check runs before the chaincode is called or existence is checked.
 request POST "$M/api/shipments/LOT-DOES-NOT-EXIST/checkpoint" '{"location":"X","temperatureC":5}'
-expect_status 403 "Manufacturer checkpoint is role-denied before existence check"
+expect_status 403 "Manufacturer checkpoint is role-denied at the API edge"
 
 request POST "$L/api/shipments/LOT-DOES-NOT-EXIST/recall" '{}'
-expect_status 403 "Logistics recall is denied"
+expect_status 403 "Logistics recall is rejected at the API edge"
+
+printf '\n[1b] Direct chaincode RBAC (peer CLI, bypassing the API edge)\n'
+PEER_ORGS="/network/organizations/peerOrganizations"
+ORDERER_CA="/network/organizations/ordererOrganizations/example.com/tlsca/tlsca.example.com-cert.pem"
+
+peer_invoke_as() {
+  local user="$1" domain="$2" msp="$3" payload="$4"
+  CORE_PEER_LOCALMSPID="$msp" \
+  CORE_PEER_ADDRESS="peer0.${domain}:7051" \
+  CORE_PEER_TLS_ENABLED=true \
+  CORE_PEER_TLS_ROOTCERT_FILE="${PEER_ORGS}/${domain}/tlsca/tlsca.${domain}-cert.pem" \
+  CORE_PEER_MSPCONFIGPATH="${PEER_ORGS}/${domain}/users/${user}@${domain}/msp" \
+  FABRIC_CFG_PATH=/etc/hyperledger/fabric \
+  peer chaincode invoke -o orderer.example.com:7050 \
+    --ordererTLSHostnameOverride orderer.example.com \
+    --tls --cafile "$ORDERER_CA" \
+    -C supplychain-channel -n supplychain-java \
+    --peerAddresses "peer0.${domain}:7051" \
+    --tlsRootCertFiles "${PEER_ORGS}/${domain}/tlsca/tlsca.${domain}-cert.pem" \
+    -c "$payload" 2>&1 || true
+}
+
+expect_chaincode_denial() {
+  local label="$1" output="$2" needle="$3"
+  if printf '%s' "$output" | grep -q "ACCESS_DENIED_ROLE" && printf '%s' "$output" | grep -q "$needle"; then
+    PASS=$((PASS + 1))
+    printf '  PASS  %s\n' "$label"
+  else
+    FAIL=$((FAIL + 1))
+    printf '  FAIL  %s\n        output: %s\n' "$label" "$output" >&2
+  fi
+}
+
+OUT="$(peer_invoke_as elena manufacturer.example.com ManufacturerMSP '{"function":"logCheckpoint","Args":["LOT-NOT-REAL","X","5"]}')"
+expect_chaincode_denial "chaincode rejects manufacturer (role=manufacturer) on logCheckpoint" "$OUT" "role=manufacturer"
+
+OUT="$(peer_invoke_as david auditor.example.com AuditorMSP '{"function":"createAsset","Args":["LOT-NOT-REAL","N","C","1","L","5","2","8"]}')"
+expect_chaincode_denial "chaincode rejects auditor (role=auditor) on createAsset" "$OUT" "role=auditor"
 
 printf '\n[2] Input validation and duplicate handling\n'
 request POST "$M/api/shipments" "{\"assetId\":\"LOT-BAD-RANGE-${SUFFIX}\",\"name\":\"Bad Range\",\"category\":\"Vaccines\",\"quantity\":1,\"location\":\"X\",\"temperatureC\":5,\"minTempC\":8,\"maxTempC\":2}"
@@ -131,7 +200,7 @@ expect_status 409 "duplicate lot is rejected with 409"
 expect_message "already exists" "duplicate error carries chaincode message"
 
 request POST "$R/api/shipments/${LOT_A}/dispatch" '{"location":"Basel Docks","temperatureC":4.5}'
-expect_status 403 "Retailer cannot dispatch"
+expect_status 403 "Retailer cannot dispatch (edge role check)"
 
 request POST "$M/api/shipments/${LOT_A}/dispatch" '{"location":"Basel Docks","temperatureC":4.5}'
 expect_status 200 "Manufacturer dispatches lot"

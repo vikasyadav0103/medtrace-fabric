@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Packages the generated Spring Boot Fabric Gateway API as an executable JAR.
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /src

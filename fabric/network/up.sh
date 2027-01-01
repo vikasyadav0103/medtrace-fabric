@@ -85,9 +85,11 @@ FabricLedger live network is up.
   Bind IP:    ${FABRIC_BIND_IP} (change in fabric/network/.env, see .env.example)
   Channel:    ${CHANNEL_NAME}
   Chaincode:  ${CC_NAME} (Java CCAAS, endorsement AND(ManufacturerMSP, LogisticsMSP, RetailerMSP))
-  APIs:       http://${DISPLAY_HOST}:8080  ManufacturerMSP (elena, role=manufacturer)
-              http://${DISPLAY_HOST}:8081  LogisticsMSP    (marcus, role=logistics)
-              http://${DISPLAY_HOST}:8082  RetailerMSP     (priya, role=retailer)
-              http://${DISPLAY_HOST}:8083  AuditorMSP      (david, role=auditor)
+  APIs:       http://${DISPLAY_HOST}:8080  ManufacturerMSP (HTTP Basic elena:elena-pw, role=manufacturer)
+              http://${DISPLAY_HOST}:8081  LogisticsMSP    (HTTP Basic marcus:marcus-pw, role=logistics)
+              http://${DISPLAY_HOST}:8082  RetailerMSP     (HTTP Basic priya:priya-pw, role=retailer)
+              http://${DISPLAY_HOST}:8083  AuditorMSP      (HTTP Basic david:david-pw, role=auditor)
+  Auth note:  demo HTTP Basic credentials live in compose.yaml / application.yml; replace before any non-local use.
+  Identity:   docker compose --profile tools run --rm --no-deps tools /network/scripts/identity.sh --help
   Tear down:  bash fabric/network/down.sh
 EOF

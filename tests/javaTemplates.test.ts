@@ -62,9 +62,9 @@ test('identifier normalizers repair unsafe config values and fall back when empt
   assert.equal(normalizeChaincodeName('!!!', 'fallback-cc'), 'fallback-cc');
 });
 
-test('default config generates the documented 10-file starter kit layout', () => {
+test('default config generates the documented 11-file starter kit layout', () => {
   const files = buildJavaStarterFiles(DEFAULT_CONFIG);
-  assert.equal(files.length, 10);
+  assert.equal(files.length, 11);
   assert.equal(new Set(files.map((f) => f.path)).size, files.length);
   assert.equal(new Set(files.map((f) => f.name)).size, files.length);
 
@@ -77,6 +77,7 @@ test('default config generates the documented 10-file starter kit layout', () =>
       'chaincode/settings.gradle',
       'api/src/main/java/com/example/fabric/api/FabricLedgerApiApplication.java',
       'api/src/main/java/com/example/fabric/api/FabricGatewayConfig.java',
+      'api/src/main/java/com/example/fabric/api/SecurityConfig.java',
       'api/src/main/java/com/example/fabric/api/AssetController.java',
       'api/src/main/resources/application.yml',
       'api/pom.xml',
@@ -96,6 +97,7 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   const contract = file(files, 'SupplyChainContract.java').content;
   const app = file(files, 'FabricLedgerApiApplication.java').content;
   const gateway = file(files, 'FabricGatewayConfig.java').content;
+  const security = file(files, 'SecurityConfig.java').content;
   const controller = file(files, 'AssetController.java').content;
 
   assert.match(asset, /^package com\.example\.fabric\.chaincode;/);
@@ -135,17 +137,36 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   assert.match(gateway, /^package com\.example\.fabric\.api;/);
   assert.match(gateway, /Gateway\.newInstance\(\)/);
   assert.match(gateway, /X509Identity/);
+  assert.match(gateway, /@Value\("\\?\$\{fabric\.crl-path\}"\)/);
+  assert.match(gateway, /X509CRL/);
+  assert.match(gateway, /assertNotRevoked\(cert\)/);
+  assert.match(security, /^package com\.example\.fabric\.api;/);
+  assert.match(security, /@EnableMethodSecurity/);
+  assert.match(security, /SecurityFilterChain securityFilterChain/);
+  assert.match(security, /httpBasic\(Customizer\.withDefaults\(\)\)/);
+  assert.match(security, /anyRequest\(\)\.authenticated\(\)/);
+  assert.match(security, /createDelegatingPasswordEncoder\(\)/);
+  assert.match(security, /InMemoryUserDetailsManager/);
+  assert.match(security, /plaintext is not allowed/);
+  assert.match(security, /ACCESS_DENIED_ROLE/);
+  assert.match(security, /WWW-Authenticate/);
   assert.equal((controller.match(/@PostMapping/g) ?? []).length, 6);
   assert.equal((controller.match(/@GetMapping/g) ?? []).length, 3);
+  assert.equal((controller.match(/@PreAuthorize/g) ?? []).length, 6);
+  assert.equal((controller.match(/hasRole\('MANUFACTURER'\)/g) ?? []).length, 3);
+  assert.equal((controller.match(/hasRole\('LOGISTICS'\)/g) ?? []).length, 2);
+  assert.equal((controller.match(/hasRole\('RETAILER'\)/g) ?? []).length, 2);
+  assert.match(controller, /@PreAuthorize\("hasRole\('LOGISTICS'\) or hasRole\('RETAILER'\)"\)/);
   assert.match(controller, /@ExceptionHandler\(GatewayException\.class\)/);
   assert.match(controller, /@ExceptionHandler\(CommitException\.class\)/);
   assert.match(controller, /"createAsset"/);
   assert.match(controller, /"recallAsset"/);
 });
 
-test('every @Value placeholder in FabricGatewayConfig is defined in application.yml', () => {
+test('every @Value placeholder in FabricGatewayConfig and SecurityConfig is defined in application.yml', () => {
   const files = buildJavaStarterFiles(DEFAULT_CONFIG);
   const gateway = file(files, 'FabricGatewayConfig.java').content;
+  const security = file(files, 'SecurityConfig.java').content;
   const yaml = file(files, 'application.yml').content;
 
   const placeholders = [...gateway.matchAll(/@Value\("\\?\$\{([^}]+)\}"\)/g)].map((match) => match[1]);
@@ -156,6 +177,7 @@ test('every @Value placeholder in FabricGatewayConfig is defined in application.
     'fabric.tls-cert-path',
     'fabric.user-cert-path',
     'fabric.private-key-path',
+    'fabric.crl-path',
     'fabric.channel-name',
     'fabric.chaincode-name',
   ]);
@@ -165,12 +187,26 @@ test('every @Value placeholder in FabricGatewayConfig is defined in application.
     assert.match(yaml, new RegExp(`^  ${property}: \\S+`, 'm'), `application.yml is missing ${key}`);
   }
 
+  const securityPlaceholders = [...security.matchAll(/@Value\("\\?\$\{([^}]+)\}"\)/g)].map((match) => match[1]);
+  assert.deepEqual(securityPlaceholders, [
+    'app.security.username',
+    'app.security.password',
+    'app.security.role',
+  ]);
+  for (const key of securityPlaceholders) {
+    const property = key.replace(/^app\.security\./, '');
+    assert.match(yaml, new RegExp(`^    ${property}: \\S+`, 'm'), `application.yml is missing ${key}`);
+  }
+
   assert.match(yaml, /^  msp-id: ManufacturerMSP$/m);
   assert.match(yaml, /^  peer-endpoint: localhost:7051$/m);
   assert.match(yaml, /^  override-auth: peer0\.manufacturer\.example\.com$/m);
+  assert.match(yaml, /^  crl-path: ''$/m);
   assert.match(yaml, /^  channel-name: supplychain-channel$/m);
   assert.match(yaml, /^  chaincode-name: supplychain-java$/m);
   assert.match(yaml, /^  port: 8080$/m);
+  assert.match(yaml, /^app:\n  security:\n    username: elena\n    password: "\{bcrypt\}\$2a\$10\$/m);
+  assert.match(yaml, /^    role: manufacturer$/m);
 });
 
 test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and the four-org README', () => {
@@ -192,6 +228,7 @@ test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and
 
   assert.match(pom, /<groupId>com\.example\.fabric<\/groupId>/);
   assert.match(pom, /<artifactId>spring-boot-maven-plugin<\/artifactId>/);
+  assert.match(pom, /<artifactId>spring-boot-starter-security<\/artifactId>/);
   assert.match(pom, /<java\.version>17<\/java\.version>/);
   assert.match(pom, /<version>\$\{fabric-gateway\.version\}<\/version>/);
   assert.match(pom, /<version>\$\{grpc\.version\}<\/version>/);
@@ -212,6 +249,12 @@ test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and
     'flag-excursion',
     'minTempC < maxTempC',
     'Stock `fabric-samples/test-network` only defines `Org1MSP` and `Org2MSP`',
+    'HTTP Basic',
+    'APP_SECURITY_PASSWORD',
+    'FABRIC_CRL_PATH',
+    'No super-admin on the ledger',
+    'fabric-ca-client revoke -e',
+    'curl -sS -u elena:elena-pw',
   ]) {
     assert.ok(readme.includes(text), `starter README should mention: ${text}`);
   }
@@ -228,6 +271,7 @@ test('custom Java 21 configuration propagates through every generated file', () 
   const files = buildJavaStarterFiles(custom);
   assert.ok(files.some((f) => f.path === 'chaincode/src/main/java/org/acme/cold/chaincode/SupplyChainContract.java'));
   assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/AssetController.java'));
+  assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/SecurityConfig.java'));
 
   const contract = file(files, 'SupplyChainContract.java').content;
   const app = file(files, 'FabricLedgerApiApplication.java').content;

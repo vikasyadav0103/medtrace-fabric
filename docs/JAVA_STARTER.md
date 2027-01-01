@@ -2,7 +2,7 @@
 
 The **Java Starter Kit** tab in FabricLedger generates a runnable-by-design starter project for a Java 17/21 Hyperledger Fabric contract plus a Spring Boot 3.3 REST gateway. The generator lives in `src/data/javaTemplates.ts` (`buildJavaStarterFiles`); identifier validation and normalization live in `src/lib/identifiers.ts`. The generated bundle includes its own `README.md` with the same setup steps repeated below for convenient copy/paste.
 
-**Verification status:** the generated starter was compile/build-checked during development. On 2026-12-25 this workspace also ran a local Docker/WSL Hyperledger Fabric 2.5 network and a live Spring Boot Gateway smoke test against it (**61/61 passed**). The negative endorsement-policy failover test was **not** run. Treat this as a validated local starter deployment, not production readiness. See [FABRIC_DEPLOYMENT.md](FABRIC_DEPLOYMENT.md) for the exact runbook and verified scope.
+**Verification status:** the generated starter was compile/build-checked during development. This workspace also ran a local Docker/WSL Hyperledger Fabric 2.5 network against it: on 2026-12-25 the initial live Spring Boot Gateway smoke test passed **61/61**, and on 2027-01-01 the auth/security/CRL-enabled build passed **67/67** (including HTTP Basic auth, edge role denials, direct peer-CLI chaincode RBAC checks, and negative endorsement-policy failover). CA identity create/revoke and CRL startup refusal were verified separately. Treat this as a validated local starter deployment, not production readiness. See [FABRIC_DEPLOYMENT.md](FABRIC_DEPLOYMENT.md) for the exact runbook and verified scope.
 
 ## 1. What the UI generates
 
@@ -15,7 +15,7 @@ Configuration fields in the tab (defaults in parentheses):
 | Chaincode ID | `supplychain-java` | `@Contract(name = ...)`, Gradle project name, `application.yml` `fabric.chaincode-name`, ZIP/file names, and README commands. |
 | Java LTS Target | `Java 17` (toggle: Java 17 / Java 21) | Sets Gradle `JavaVersion.VERSION_17`/`VERSION_21` and Maven `<java.version>`. |
 
-The file tree groups 10 files under three folders:
+The file tree groups 11 files under three folders:
 
 | Folder | Path in bundle | Purpose |
 | --- | --- | --- |
@@ -24,15 +24,16 @@ The file tree groups 10 files under three folders:
 | Chaincode (Java) | `chaincode/build.gradle` | Gradle 8 build: `java`, `application`, `com.gradleup.shadow` 8.3.11; `fabric-chaincode-shim:2.5.5`, `genson:1.6`; `mainClass = org.hyperledger.fabric.contract.ContractRouter`; shadow JAR named `chaincode.jar`; `installDist` layout. |
 | Chaincode (Java) | `chaincode/settings.gradle` | `rootProject.name = '<cc>'` so `installDist` writes `build/install/<cc>`. |
 | Spring Boot API | `api/src/main/java/<pkgPath>/api/FabricLedgerApiApplication.java` | `@SpringBootApplication` entry point. |
-| Spring Boot API | `api/src/main/java/<pkgPath>/api/FabricGatewayConfig.java` | Builds the gRPC TLS channel and `Gateway`/`Contract` beans from the `fabric.*` properties using the Fabric Gateway SDK. |
-| Spring Boot API | `api/src/main/java/<pkgPath>/api/AssetController.java` | REST controller for all six writes and three reads, plus JSON error mapping. |
-| Spring Boot API | `api/src/main/resources/application.yml` | Default peer, identity, TLS, channel, and chaincode settings. |
-| Spring Boot API | `api/pom.xml` | Maven build: Spring Boot parent 3.3.1, `spring-boot-starter-web`, `fabric-gateway` 1.5.1, `grpc-netty-shaded` 1.63.0, `spring-boot-maven-plugin`; artifact `fabric-coldchain-api`, version `1.2.0`. |
-| Overview | `README.md` | Prerequisites, CA registration for all four roles, chaincode build/deploy, API configuration, endpoints, curl examples, state-machine table, error codes, and limitations. |
+| Spring Boot API | `api/src/main/java/<pkgPath>/api/FabricGatewayConfig.java` | Builds the gRPC TLS channel and `Gateway`/`Contract` beans from the `fabric.*` properties using the Fabric Gateway SDK, and rejects startup if the configured API certificate is listed in the configured PEM CRL. |
+| Spring Boot API | `api/src/main/java/<pkgPath>/api/SecurityConfig.java` | Stateless HTTP Basic caller authentication (one configured user/role per API process), encoded-password validation, JSON `401`/`403` responses, and `@EnableMethodSecurity`. |
+| Spring Boot API | `api/src/main/java/<pkgPath>/api/AssetController.java` | REST controller for all six writes and three reads with `@PreAuthorize` edge role checks, plus JSON error mapping. |
+| Spring Boot API | `api/src/main/resources/application.yml` | Default peer, identity, TLS, CRL, channel, chaincode, and API security settings. |
+| Spring Boot API | `api/pom.xml` | Maven build: Spring Boot parent 3.3.1, `spring-boot-starter-web`, `spring-boot-starter-security`, `fabric-gateway` 1.5.1, `grpc-netty-shaded` 1.63.0, `spring-boot-maven-plugin`; artifact `fabric-coldchain-api`, version `1.2.0`. |
+| Overview | `README.md` | Prerequisites, CA registration for all four roles, identity lifecycle/revocation and governance, chaincode build/deploy, API configuration/auth, endpoints, curl examples, state-machine table, error codes, and limitations. |
 
 `<pkgPath>` is the normalized package with dots replaced by `/` (for example `com/example/fabric`).
 
-In the UI, the selected file is previewed with line numbers. **Copy** copies it to the clipboard; **Save File** downloads that single file; **Download All (10 files)** builds a client-side ZIP named `<chaincodeName>-starter.zip` whose entries live under `<chaincodeName>-starter/`. Copy falls back to an error toast if clipboard access is blocked. The full bundle is always regenerated from current values; the existing `README.md` inside the bundle is regenerated too, so the docs within the downloaded kit match the selected configuration.
+In the UI, the selected file is previewed with line numbers. **Copy** copies it to the clipboard; **Save File** downloads that single file; **Download All (11 files)** builds a client-side ZIP named `<chaincodeName>-starter.zip` whose entries live under `<chaincodeName>-starter/`. Copy falls back to an error toast if clipboard access is blocked. The full bundle is always regenerated from current values; the existing `README.md` inside the bundle is regenerated too, so the docs within the downloaded kit match the selected configuration.
 
 ## 2. Validation and normalization
 
@@ -205,14 +206,22 @@ fabric:
   tls-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt
   user-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/signcerts/elena@manufacturer.example.com-cert.pem
   private-key-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/keystore/priv_sk
+  crl-path: ''
   channel-name: <ch>
   chaincode-name: <cc>
+
+app:
+  security:
+    username: elena
+    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
+    role: manufacturer
 ```
 
-- Defaults act as `ManufacturerMSP` / Elena (`role=manufacturer`).
+- Defaults act as `ManufacturerMSP` / Elena (`role=manufacturer`) and HTTP Basic user `elena` with demo password `elena-pw` (bcrypt hash shown); replace it.
 - Paths are resolved relative to the `api/` directory when running `mvn spring-boot:run` there.
-- `FabricGatewayConfig` binds these as `@Value("\${fabric.*}")` and builds: a gRPC TLS channel with `trustManager(tls-cert-path)`, `overrideAuthority(override-auth)`, 5 s evaluate deadline, 15 s endorse deadline; an `X509Identity(mspId, userCert)` with `Signers.newPrivateKeySigner(key)` from the PEM files; and `gateway.getNetwork(channelName).getContract(chaincodeName)`.
-- Every property can be overridden with environment variables via Spring relaxed binding: `FABRIC_MSP_ID`, `FABRIC_PEER_ENDPOINT`, `FABRIC_OVERRIDE_AUTH`, `FABRIC_TLS_CERT_PATH`, `FABRIC_USER_CERT_PATH`, `FABRIC_PRIVATE_KEY_PATH`, `FABRIC_CHANNEL_NAME`, `FABRIC_CHAINCODE_NAME`, and `SERVER_PORT`.
+- `FabricGatewayConfig` binds the `fabric.*` `@Value` properties and builds: a gRPC TLS channel with `trustManager(tls-cert-path)`, `overrideAuthority(override-auth)`, 5 s evaluate deadline, 15 s endorse deadline; an `X509Identity(mspId, userCert)` with `Signers.newPrivateKeySigner(key)` from the PEM files; and `gateway.getNetwork(channelName).getContract(chaincodeName)`. When `crl-path` is non-blank, startup fails if that PEM CRL file is missing or lists `user-cert-path` as revoked. Leave `crl-path` empty to disable the local check.
+- `SecurityConfig` binds `app.security.*`: `username`, `password` (must be a Spring Security encoded value with an id prefix such as `{bcrypt}$2a$10$...`; plaintext is rejected at startup), and `role` (`manufacturer`, `logistics`, `retailer`, or `auditor`).
+- Every property can be overridden with environment variables via Spring relaxed binding: `FABRIC_MSP_ID`, `FABRIC_PEER_ENDPOINT`, `FABRIC_OVERRIDE_AUTH`, `FABRIC_TLS_CERT_PATH`, `FABRIC_USER_CERT_PATH`, `FABRIC_PRIVATE_KEY_PATH`, `FABRIC_CRL_PATH`, `FABRIC_CHANNEL_NAME`, `FABRIC_CHAINCODE_NAME`, `APP_SECURITY_USERNAME`, `APP_SECURITY_PASSWORD`, `APP_SECURITY_ROLE`, and `SERVER_PORT`.
 
 Start the API:
 
@@ -223,7 +232,7 @@ mvn spring-boot:run
 mvn -DskipTests package && java -jar target/fabric-coldchain-api-1.2.0.jar
 ```
 
-One API process authenticates as exactly one Fabric identity. To act as another role, start another instance on a different port with that user's MSP, peer endpoint, TLS hostname override, certificate, and key. Example — LogisticsMSP / Marcus on port 8081:
+One API process authenticates as exactly one Fabric identity and accepts one HTTP Basic caller credential. To act as another role, start another instance on a different port with that user's MSP, peer endpoint, TLS hostname override, certificate, key, and `APP_SECURITY_*` credential/role. Example — LogisticsMSP / Marcus on port 8081:
 
 ```bash
 export SERVER_PORT=8081
@@ -232,6 +241,10 @@ export FABRIC_PEER_ENDPOINT=localhost:9051
 export FABRIC_OVERRIDE_AUTH=peer0.logistics.example.com
 export FABRIC_USER_CERT_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/signcerts/marcus@logistics.example.com-cert.pem"
 export FABRIC_PRIVATE_KEY_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/keystore/priv_sk"
+export FABRIC_CRL_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/msp/crls/crl.pem"
+export APP_SECURITY_USERNAME=marcus
+export APP_SECURITY_PASSWORD='{bcrypt}$2a$10$8QWscsq9e07t5ju26/VSWe7Ybvu6njzImppHIWIDArbIfzzyYwr8y'
+export APP_SECURITY_ROLE=logistics
 cd api && mvn spring-boot:run
 ```
 
@@ -242,11 +255,11 @@ cd api && mvn spring-boot:run
 | Retailer | `RetailerMSP` | `localhost:11051` | `peer0.retailer.example.com` | `role=retailer` |
 | Auditor | `AuditorMSP` | `localhost:13051` | `peer0.auditor.example.com` | `role=auditor` |
 
-For the Retailer instance set the cert/key paths to `priya@retailer.example.com`; for the Auditor instance set them to `david@auditor.example.com`. The Auditor identity is read-only: submit endpoints return HTTP 403 because the chaincode rejects the `auditor` role for every write transaction.
+For the Retailer instance set the cert/key paths to `priya@retailer.example.com` and `APP_SECURITY_ROLE=retailer`; for the Auditor instance use `david@auditor.example.com` and `APP_SECURITY_ROLE=auditor`. The Auditor identity is read-only: submit endpoints return HTTP 403 at the API edge (`ACCESS_DENIED_ROLE`) before reaching the chaincode, and the chaincode independently rejects the `auditor` role for every write transaction.
 
 ### 5.2 REST endpoints
 
-Base URL: `http://localhost:8080` (or `SERVER_PORT`). Every endpoint produces JSON. Successful writes return the updated lot JSON (create returns HTTP 201; other writes return 200); reads return chaincode JSON.
+Base URL: `http://localhost:8080` (or `SERVER_PORT`). Every endpoint produces JSON and requires HTTP Basic credentials configured for that API process (`APP_SECURITY_USERNAME` / `APP_SECURITY_PASSWORD`). Successful writes return the updated lot JSON (create returns HTTP 201; other writes return 200); reads return chaincode JSON. Write endpoints also enforce an edge app-role check (`@PreAuthorize`) mirroring the chaincode role before calling the Gateway; the chaincode still enforces MSP ID + X.509 `role`.
 
 | Method | Path | Chaincode transaction | Required identity | Request body |
 | --- | --- | --- | --- | --- |
@@ -260,57 +273,64 @@ Base URL: `http://localhost:8080` (or `SERVER_PORT`). Every endpoint produces JS
 | POST | `/api/shipments/{id}/deliver` | `confirmDelivery` | `RetailerMSP` + `role=retailer` | `{"location","temperatureC"}` |
 | POST | `/api/shipments/{id}/recall` | `recallAsset` | `ManufacturerMSP` + `role=manufacturer` | optional `{"location"}`; blank keeps current location |
 
-Curried flow across three API instances (`$MFG` on 8080, `$LOG` on 8081, `$RET` on 8082):
+Curried flow across three API instances (`$MFG` on 8080, `$LOG` on 8081, `$RET` on 8082) using the demo Basic credentials `elena:elena-pw`, `marcus:marcus-pw`, `priya:priya-pw`:
 
 ```bash
+# Unauthenticated calls are rejected with HTTP 401.
+curl -sS -i "$MFG/api/shipments"
+
 # 1. Manufacturer creates
-curl -sS -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
   "assetId": "LOT-2026-0201", "name": "Insulin Vial Crate B1", "category": "Cold-Chain Biologics",
   "quantity": 1200, "location": "Basel Cold Vault 3",
   "temperatureC": 3.8, "minTempC": 2.0, "maxTempC": 8.0
 }'
 # 2. Manufacturer dispatches -> LogisticsMSP / In Transit
-curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \
   -d '{"location":"Basel Loading Dock 3","temperatureC":4.1}'
 # 3. Logistics logs an in-range checkpoint (stays In Transit; out-of-range auto-flags)
-curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \
+curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \
   -d '{"location":"Gotthard Freight Corridor","temperatureC":3.4}'
 # 4. Logistics (or inbound Retailer) flags an excursion -> Excursion Flagged
-curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \
+curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 # 5. Retailer confirms delivery -> RetailerMSP / Delivered
-curl -sS -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \
+curl -sS -u priya:priya-pw -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \
   -d '{"location":"Zurich Central Depot","temperatureC":5.2}'
 # 6. Manufacturer recalls -> Recalled (owner and temperature kept)
-curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \
+curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \
   -d '{"location":"Basel Plant A"}'
-# Reads
-curl -sS "$MFG/api/shipments"
-curl -sS "$MFG/api/shipments/LOT-2026-0201"
-curl -sS "$MFG/api/shipments/LOT-2026-0201/history"
+# Reads (any authenticated caller)
+curl -sS -u elena:elena-pw "$MFG/api/shipments"
+curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201"
+curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201/history"
 ```
 
 The generated README also includes the full example session.
 
 ### 5.3 Error mapping
 
-Chaincode rejections are mapped to `{"status": <http>, "error": "<reason>", "message": "<chaincode message>"}`:
+All error responses are JSON `{"status": <http>, "error": "<reason>", "message": "<text>"}`:
 
-- `ASSET_NOT_FOUND` → **404**
-- `ACCESS_DENIED` (covers `ACCESS_DENIED_ROLE` and `ACCESS_DENIED_OWNER`) → **403**
-- `ASSET_EXISTS`, `ALREADY_RECALLED`, `EXCURSION_ALREADY_FLAGGED`, `LOT_RECALLED` → **409**
-- Anything else from `GatewayException` → **400**
+- Missing/wrong HTTP Basic credentials (including another API process's credentials) → **401** with `WWW-Authenticate: Basic realm="FabricLedger"` and message `Authentication required: send HTTP Basic credentials.`
+- Authenticated but app role not allowed for the endpoint (`@PreAuthorize`) → **403** with message containing `ACCESS_DENIED_ROLE`
+- Chaincode rejections are mapped from `GatewayException`:
+  - `ASSET_NOT_FOUND` / `Lot not found` → **404**
+  - `ACCESS_DENIED` (covers `ACCESS_DENIED_ROLE` and `ACCESS_DENIED_OWNER`), `requires ManufacturerMSP` / `LogisticsMSP` / `RetailerMSP`, `flagExcursion requires LogisticsMSP` → **403**
+  - `ASSET_EXISTS` / `Lot already exists`, `ALREADY_RECALLED` / `already recalled`, `EXCURSION_ALREADY_FLAGGED` / `already flagged as an excursion`, `LOT_RECALLED` / `Recalled lot cannot`, `Delivery has already been confirmed` → **409**
+  - Anything else from `GatewayException` (including gateway/endorsement transport errors) → **400**
 - `CommitException` (for example an MVCC read conflict) → **409** with `"Transaction commit failed: <message>"`
 
-The handler inspects the top-level `GatewayException` message plus its details to choose the bucket, and returns the top-level message as `message`.
+The handler inspects the top-level `GatewayException` message plus its details to choose the bucket. When details exist, `message` is the chaincode detail messages joined with `" | "`; otherwise it is the top-level message.
 
 ## 6. Security and limitations of the starter
 
-- **Development starter, not production-hardened.** The REST API has no authentication, authorization, TLS, or CORS policy, and signs every transaction with one local PEM private key. Do not expose it to untrusted networks.
-- **RBAC trusts the CA.** Chaincode enforcement is MSP ID + `role` certificate attribute; CA registration policy and admin credential protection are part of the security boundary. Role attributes are fixed at enrollment.
-- **Single identity per API process.** Run separate instances (different ports/config) for different roles; a Manufacturer-configured process cannot perform Logistics or Retailer transactions.
+- **Development starter, not production-hardened.** The REST API requires HTTP Basic credentials and edge role checks, but it serves plain HTTP, uses one local demo credential per API process, has no CORS policy or rate limiting, and signs every transaction with one local PEM private key. Do not expose it to untrusted networks.
+- **Identity lifecycle and governance.** There is no ledger super-admin; chaincode recognizes only the four business roles. Use Fabric CA registration with `role=<role>:ecert` to issue identities, and CA admin credentials for identity lifecycle operations. To offboard, revoke the identity at the CA, regenerate the CRL, restart the API with `FABRIC_CRL_PATH` pointing at the new CRL (it then refuses to start with the revoked cert), and rotate the API Basic credential. For on-chain peer rejection, add the updated CRL to the org's channel MSP configuration (not automated by the starter README).
+- **RBAC trusts the CA.** Chaincode enforcement is MSP ID + `role` certificate attribute; CA registration policy and admin credential protection are part of the security boundary. Role attributes are fixed at enrollment. The demo CA admin password in `fabric/network/compose.yaml` is not a secret-management pattern.
+- **Single identity per API process.** Run separate instances (different ports/config) for different roles; a Manufacturer-configured process cannot perform Logistics or Retailer transactions. HTTP Basic is a local stand-in for OAuth2/OIDC or mTLS at a TLS-terminating ingress.
 - **Four-org topology required.** MSP IDs are hardcoded; stock two-org `test-network` must be adapted, including endorsement policy and deploying/approving chaincode on the participating orgs.
 - **Reads are open.** `readAsset` and `getAssetHistory` are callable by any enrolled channel identity; `getAllAssets` filtering is convenience, not confidentiality. Use private data collections if confidentiality between orgs is needed.
 - **Scale.** `getAllAssets` is a full range query and `getAssetHistory` reads full key history; add pagination/caching and CouchDB indexes for large ledgers. CouchDB is optional because the chaincode uses key-value state and history only.
 - **Recall semantics.** `recallAsset` changes status to `Recalled` and keeps the current custodian in `ownerMsp` and the last temperature, so the ledger preserves who physically held the lot at recall time; subsequent state-changing transactions reject recalled lots.
-- **Local live test scope (2026-12-25).** A local Docker/WSL four-org Fabric 2.5 network was deployed and the live API smoke test passed (61/61). Negative endorsement-policy failover was not tested, and no multi-host/production hardening was validated. Validate CA enrollment, deployment, endorsements, and Gateway connectivity in your own environment before relying on it beyond that scope.
+- **Local live test scope (2027-01-01).** A local Docker/WSL four-org Fabric 2.5 network was deployed and the live authenticated API smoke test passed (67/67), including HTTP Basic/edge-role checks, direct chaincode RBAC checks, and negative endorsement-policy failover (stopping an endorsing peer fails writes, reads continue, restart recovers). CA identity create/revoke and CRL startup refusal were verified. Peer rejection via channel MSP CRL propagation, remote/multi-host deployments, and production hardening were not validated. Validate CA enrollment, deployment, endorsements, and Gateway connectivity in your own environment before relying on it beyond that scope.

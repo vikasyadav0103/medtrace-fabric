@@ -18,6 +18,7 @@ create_peer_org() {
   wait_for_ca "$org" "$host"
   enroll_ca_admin "$org" "$host" "$org_root"
   prepare_org_msp_metadata "$org_root" "$domain" "$ca_cert" "$tlsca_name"
+  generate_crl "$org" "$org_root"
 
   register_identity "$org" "$org_root" peer0 peer0pw peer
   register_identity "$org" "$org_root" "$username" "${username}pw" client "role=${role}:ecert"

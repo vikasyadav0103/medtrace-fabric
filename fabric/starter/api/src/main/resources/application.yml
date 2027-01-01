@@ -1,11 +1,13 @@
 server:
   port: 8080
 
-# Defaults act as ManufacturerMSP / Elena (role=manufacturer).
+# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with local HTTP Basic
+# credentials (username elena, demo password elena-pw; bcrypt hash below).
 # Paths are resolved relative to the api/ directory when running "mvn spring-boot:run" there.
 # Every value can be overridden with an environment variable thanks to Spring relaxed binding,
 # e.g. FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
-# FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CHANNEL_NAME, FABRIC_CHAINCODE_NAME, SERVER_PORT.
+# FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CRL_PATH, FABRIC_CHANNEL_NAME,
+# FABRIC_CHAINCODE_NAME, APP_SECURITY_USERNAME, APP_SECURITY_PASSWORD, APP_SECURITY_ROLE, SERVER_PORT.
 fabric:
   msp-id: ManufacturerMSP
   peer-endpoint: localhost:7051
@@ -13,5 +15,17 @@ fabric:
   tls-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt
   user-cert-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/signcerts/elena@manufacturer.example.com-cert.pem
   private-key-path: ../fabric-samples/test-network/organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp/keystore/priv_sk
+  # Optional PEM CRL file. When set, startup fails if user-cert-path is listed as revoked.
+  # Leave empty to disable the local startup revocation check.
+  crl-path: ''
   channel-name: supplychain-channel
   chaincode-name: supplychain-java
+
+# HTTP Basic caller credential for this API process. Replace this demo credential in
+# real deployments. The password must be a Spring Security encoded value with an id
+# prefix, for example "{bcrypt}" followed by a bcrypt hash; plaintext is rejected at startup.
+app:
+  security:
+    username: elena
+    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
+    role: manufacturer

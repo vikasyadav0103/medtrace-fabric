@@ -6,6 +6,7 @@ import org.hyperledger.fabric.client.GatewayException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ public class AssetController {
         return json(contract.evaluateTransaction("getAssetHistory", id));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> createLot(@RequestBody CreateLotReq r) throws GatewayException, CommitException {
         byte[] res = contract.submitTransaction(
@@ -51,6 +53,7 @@ public class AssetController {
                 .body(new String(res, StandardCharsets.UTF_8));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(value = "/{id}/dispatch", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> dispatch(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -58,6 +61,7 @@ public class AssetController {
                 "dispatchToCarrier", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('LOGISTICS')")
     @PostMapping(value = "/{id}/checkpoint", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> checkpoint(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -65,6 +69,7 @@ public class AssetController {
                 "logCheckpoint", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('LOGISTICS') or hasRole('RETAILER')")
     @PostMapping(value = "/{id}/flag-excursion", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> flagExcursion(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -72,6 +77,7 @@ public class AssetController {
                 "flagExcursion", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('RETAILER')")
     @PostMapping(value = "/{id}/deliver", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> deliver(@PathVariable String id, @RequestBody EventReq r)
             throws GatewayException, CommitException {
@@ -79,6 +85,7 @@ public class AssetController {
                 "confirmDelivery", id, text(r.location()), String.valueOf(r.temperatureC())));
     }
 
+    @PreAuthorize("hasRole('MANUFACTURER')")
     @PostMapping(value = "/{id}/recall", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> recall(@PathVariable String id,
                                          @RequestBody(required = false) RecallReq r)
