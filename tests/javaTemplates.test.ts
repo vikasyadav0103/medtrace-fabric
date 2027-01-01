@@ -151,7 +151,7 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   assert.match(jwt, /^package com\.example\.fabric\.api;/);
   assert.match(jwt, /Jwts\.builder\(\)/);
   assert.match(jwt, /Keys\.hmacShaKeyFor/);
-  assert.match(jwt, /signWith\(key\)/);
+  assert.match(jwt, /signWith\(key, Jwts\.SIG\.HS256\)/);
   assert.match(jwt, /verifyWith\(key\)/);
   assert.match(jwt, /claim\("role", role\)/);
   assert.match(jwt, /at least 32 bytes/);
