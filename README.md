@@ -2,7 +2,7 @@
 
 FabricLedger is an in-browser Hyperledger Fabric cold-chain supply-chain simulator with an exportable Java 17/21 chaincode and Spring Boot starter kit. It is a React 19 + Vite + TypeScript + Tailwind CSS single-page app: four organization personas share a simulated channel, role-gated shipment actions flow through a simulated propose → endorse → order → commit pipeline, every committed transaction is sealed into a SHA-256 hash chain, and the same RBAC/state rules are available as downloadable Java source files.
 
-> **Honest scope:** the web app is a client-side simulation. It does not connect to a live Hyperledger Fabric network, run real chaincode, or create real X.509 signatures. The exported Java starter is real source code; a local Docker/WSL Fabric 2.5 network + authenticated Spring Boot Gateway smoke test was run in this workspace (67/67 passed, 2027-01-01), including negative endorsement-policy failover, CA identity create/revoke, and CRL startup refusal. This is local verification only, not production hardening. See [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md) and [Limitations and non-goals](#limitations-and-non-goals).
+> **Honest scope:** the web app is a client-side simulation. It does not connect to a live Hyperledger Fabric network, run real chaincode, or create real X.509 signatures. The exported Java starter is real source code; a local Docker/WSL Fabric 2.5 network with PostgreSQL + JWT-authenticated Spring Boot Gateway APIs passed an 87-check live smoke test in this workspace (2027-01-01). CA identity create/revoke + CRL startup refusal and negative endorsement-policy failover were verified earlier the same day on the pre-JWT build and were not re-run after the JWT/PostgreSQL migration. This is local verification only, not production hardening. See [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md) and [Limitations and non-goals](#limitations-and-non-goals).
 
 ## Features
 
@@ -11,7 +11,7 @@ FabricLedger is an in-browser Hyperledger Fabric cold-chain supply-chain simulat
 - **Transaction action modal.** Create, dispatch, checkpoint, confirm delivery, flag an excursion, or recall a lot. A rejected transaction leaves the modal open with an inline error and changes nothing on the ledger.
 - **Approval Tester.** Pick an action (including one your role is not allowed to run), toggle the three endorsing peer organizations, switch between `MAJORITY`, `ALL_ORGS`, and `ANY_ORG`, and watch the four pipeline stages, organization sign-offs, and rejection reason.
 - **Audit Trail with real SHA-256 hashing.** Every block stores a `dataHash` and a `blockHash` over a seven-field header envelope. Verification recomputes hashes and checks each block against its parent, so editing an earlier block invalidates its descendants. The Auditor can run "Test Tamper Detection" and then "Verify Integrity" or "Reset Demo Ledger".
-- **Java Starter Kit generator.** Configure a Java package, channel name, chaincode ID, and Java 17 or 21 target; preview and download 11 generated files (Fabric Contract API chaincode, Gradle build, Spring Boot Gateway REST API with HTTP Basic edge security, Maven build, `application.yml`, and a setup README), individually or as a ZIP.
+- **Java Starter Kit generator.** Configure a Java package, channel name, chaincode ID, and Java 17 or 21 target; preview and download 15 generated files (Fabric Contract API chaincode, Gradle build, Spring Boot Gateway REST API with JWT Bearer + PostgreSQL auth and edge security, Maven build, `application.yml`, Flyway auth schema/seed SQL, and a setup README), individually or as a ZIP.
 - **Local persistence with fail-closed hydration.** The ledger, lots, active role, and endorsement policy are saved in `localStorage` under `fabricledger_rbac_v3`; malformed or unknown persisted values are rejected and replaced with a clean seed ledger.
 
 ## Quick start
@@ -48,7 +48,7 @@ The sidebar navigation has five tabs, and the bottom of the sidebar holds the **
 | `access` | Roles & Access — "Who can do what" | Persona cards with "Sign in as …" buttons and the permissions matrix. |
 | `audit` | Audit Trail — "Readable history" | Sealed records newest first, business events, collapsible cryptographic proof, "Verify Integrity", and (Auditor only) "Test Tamper Detection". |
 | `flow` | Approval Tester — "RBAC & peer check" | Endorsing peer toggles, policy selector, action form, and the four-stage Approval Pipeline Result. |
-| `java-kit` | Java Starter Kit - "RBAC chaincode" | Generator configuration, file explorer, code viewer, "Copy"/"Save File", and "Download All (11 files)". |
+| `java-kit` | Java Starter Kit - "RBAC chaincode" | Generator configuration, file explorer, code viewer, "Copy"/"Save File", and "Download All (15 files)". |
 
 Locked tabs stay visible with a lock icon and a toast when clicked. If you switch to a role that cannot view the current tab, the app returns you to Shipments.
 
@@ -91,13 +91,13 @@ The app saves `{ assets, blocks, activeRole, policyId }` to `localStorage` key `
 
 ### Java Starter Kit summary
 
-The Java Starter Kit tab generates 11 files for the default configuration (`com.example.fabric`, channel `supplychain-channel`, chaincode `supplychain-java`, Java 17):
+The Java Starter Kit tab generates 15 files for the default configuration (`com.example.fabric`, channel `supplychain-channel`, chaincode `supplychain-java`, Java 17):
 
 - `chaincode/` — `Asset.java`, `SupplyChainContract.java`, `build.gradle`, `settings.gradle`
-- `api/` — `FabricLedgerApiApplication.java`, `FabricGatewayConfig.java`, `SecurityConfig.java`, `AssetController.java`, `application.yml`, `pom.xml`
-- `README.md` — setup guide for CA role registration, identity lifecycle/revocation, chaincode deployment, Gateway API configuration and authentication, REST endpoints, and limitations
+- `api/` — `FabricLedgerApiApplication.java`, `FabricGatewayConfig.java`, `JwtService.java`, `AuthService.java`, `AuthController.java`, `SecurityConfig.java`, `AssetController.java`, `application.yml`, `db/migration/V1__auth_schema.sql`, `pom.xml`
+- `README.md` — setup guide for CA role registration, identity lifecycle/revocation, chaincode deployment, Gateway API/JWT/PostgreSQL configuration, REST endpoints, and limitations
 
-Invalid package, channel, or chaincode names block export and show inline errors; normalizing happens on blur and inputs are stripped to safe characters while typing. "Download All (11 files)" produces `<chaincodeName>-starter.zip` with a `<chaincodeName>-starter/` root folder. The generated chaincode enforces MSP ID plus the X.509 `role` attribute, and the generated Spring Boot 3.3 REST API calls the chaincode through the Fabric Gateway SDK, requires HTTP Basic credentials per API process, and enforces matching edge role checks (with an optional startup CRL revocation check). The starter was also deployed to a local Docker/WSL Fabric 2.5 network in this workspace: on 2027-01-01 the live API smoke test passed 67/67, including authentication/edge-role checks, direct chaincode RBAC checks, and negative endorsement-policy failover (stopping one endorsing peer fails writes while reads keep working, then recovers after restart). Identity creation/revocation and CRL startup refusal were verified separately. See [docs/JAVA_STARTER.md](docs/JAVA_STARTER.md) and [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md).
+Invalid package, channel, or chaincode names block export and show inline errors; normalizing happens on blur and inputs are stripped to safe characters while typing. "Download All (15 files)" produces `<chaincodeName>-starter.zip` with a `<chaincodeName>-starter/` root folder. The generated chaincode enforces MSP ID plus the X.509 `role` attribute, and the generated Spring Boot 3.3 REST API calls the chaincode through the Fabric Gateway SDK, authenticates callers with PostgreSQL-backed JWT Bearer tokens (`/api/auth/login`, `/api/auth/refresh` with rotation, `/api/auth/logout`), and enforces matching edge role checks (with an optional startup CRL revocation check). The starter was also deployed to a local Docker/WSL Fabric 2.5 network in this workspace: on 2027-01-01 the live JWT/PostgreSQL API smoke test passed 87/87, including login, refresh rotation, logout revocation, cross-API token rejection, edge-role checks, direct chaincode RBAC checks, and the full lot lifecycle. Negative endorsement-policy failover (stopping one endorsing peer fails writes while reads keep working, then recovers after restart), CA identity creation/revocation, and CRL startup refusal were verified earlier on the same day against the pre-JWT build and were not re-run after the JWT/PostgreSQL migration. See [docs/JAVA_STARTER.md](docs/JAVA_STARTER.md) and [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md).
 
 ## Architecture overview
 
@@ -116,7 +116,7 @@ Browser (React 19 / Vite / Tailwind CSS 4)
 │  ├─ crypto.ts                SHA-256 (Web Crypto + TS fallback), tx IDs, formatting helpers
 │  ├─ storage.ts               defensive parse of the persisted workspace
 │  └─ identifiers.ts           Java package / Fabric channel / chaincode name validation + normalization
-├─ data/javaTemplates.ts       11-file Java starter generator (README embedded in the bundle)
+├─ data/javaTemplates.ts       15-file Java starter generator (README embedded in the bundle)
 └─ types/fabric.ts             shared TypeScript types
 ```
 
@@ -132,8 +132,8 @@ A 5-10 minute scripted tour using the real UI labels - role switching, lot creat
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Data model, tabs, seed ledger blocks 0–3, transaction simulation, world-state updates, hashing, cascade verification, persistence, Java generator. |
 | [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) | RBAC matrix, state machine, rejection precedence, endorsement policy, integrity controls, fail-closed behavior, threat model, production hardening. |
-| [docs/JAVA_STARTER.md](docs/JAVA_STARTER.md) | Generated 11-file layout, normalization, chaincode contract, REST endpoints, HTTP Basic auth/CRL checks, config/env overrides, deploy prerequisites and steps, limitations. |
-| [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md) | Live local Docker/WSL Fabric deployment runbook (verified auth, identity/CRL, failover and 67/67 smoke test), ports/identities, IP bind config, caveats. |
+| [docs/JAVA_STARTER.md](docs/JAVA_STARTER.md) | Generated 15-file layout, normalization, chaincode contract, REST endpoints, JWT/PostgreSQL auth, CRL checks, config/env overrides, deploy prerequisites and steps, limitations. |
+| [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md) | Live local Docker/WSL Fabric deployment runbook (verified JWT/PostgreSQL auth with 87/87 smoke test, earlier identity/CRL + failover results), ports/identities, IP bind config, caveats. |
 | [docs/TESTING.md](docs/TESTING.md) | Test commands, unit test suites, manual QA checklist, and how to add tests. |
 | [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) | Step-by-step 5–10 minute demo script. |
 | [AGENTS.md](AGENTS.md) | Contributor and AI-agent guide: ownership map, domain invariants, safe editing practices. |
@@ -188,5 +188,5 @@ fabricledger/
 - **Tamper evidence has limits.** The hash chain catches partial edits and shows cascading invalidation, but a local user with full control of the browser can rewrite the whole ledger and recompute every hash. There is no external anchor. Verification covers block hashes and structure, not whether lot world state matches the block history; a user editing `localStorage` can also change lots without touching blocks.
 - **One transaction per block.** Every committed runtime transaction creates its own block with `txCount: 1`; only the seed ledger has multi-transaction blocks.
 - **Browser storage only.** State lives in `localStorage` for the current origin. There is no cross-tab sync, export/import of ledger state, or user account storage; if storage is unavailable, persistence silently falls back to in-memory state for the session.
-- **Starter kit, not production deployment.** The generated Spring Boot API requires HTTP Basic credentials and matching edge role checks, but serves plain HTTP, uses one local demo credential per process, has no CORS policy, and signs with one local PEM key per process. The optional CRL check only refuses a revoked API identity at startup; propagating CRLs into channel MSP config (so peers reject revoked certificates on-chain) is not automated. The chaincode requires a four-organization topology whose MSP IDs match the hardcoded constants. A local Docker/WSL four-org deployment is verified (see [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md)); remote/multi-host and production hardening are not.
+- **Starter kit, not production deployment.** The generated Spring Boot API requires JWT Bearer tokens from PostgreSQL users and matching edge role checks, but serves plain HTTP, ships demo users/passwords, a shared demo HS256 JWT secret, and a demo PostgreSQL password, has no OIDC/mTLS/CORS/rate limiting, does not revoke stateless access tokens before expiry, and signs with one local PEM key per process. The optional CRL check only refuses a revoked API identity at startup; propagating CRLs into channel MSP config (so peers reject revoked certificates on-chain) is not automated. The chaincode requires a four-organization topology whose MSP IDs match the hardcoded constants. A local Docker/WSL four-org deployment is verified (see [docs/FABRIC_DEPLOYMENT.md](docs/FABRIC_DEPLOYMENT.md)); remote/multi-host and production hardening are not.
 - **No end-to-end browser tests or CI.** `npm test` covers unit-level TypeScript logic only; `npm run lint` is a type check.

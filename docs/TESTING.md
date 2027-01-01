@@ -99,10 +99,10 @@ Covers `src/lib/identifiers.ts` and `src/data/javaTemplates.ts` by generating th
 
 - Identifier validation accepts valid Java package, channel, and chaincode names and rejects unsafe or malformed ones.
 - Normalizers repair unsafe config values (case, illegal characters, leading digits, trailing separators) and fall back when the result would be empty/invalid.
-- The default config produces exactly the documented 11-file layout and paths, with expected names/folders.
-- Generated Java sources contain the expected contract class/interface, the six transaction methods, Spring Boot entry point, gateway configuration with CRL startup check, `SecurityConfig` HTTP Basic/edge-role configuration, controller endpoints and six `@PreAuthorize` checks.
+- The default config produces exactly the documented 15-file layout and paths, with expected names/folders.
+- Generated Java sources contain the expected contract class/interface, the six transaction methods, Spring Boot entry point, gateway configuration with CRL startup check, `JwtService`/`AuthService`/`AuthController` JWT + PostgreSQL auth, `SecurityConfig` JWT-only filter chain/edge-role configuration, Flyway auth migration, controller endpoints and six `@PreAuthorize` checks.
 - Every `@Value("${fabric.*}")` placeholder in `FabricGatewayConfig.java` and `@Value("${app.security.*}")` placeholder in `SecurityConfig.java` has a matching key in the generated `application.yml`.
-- Build files are wired as documented: Gradle with shadow/installDist, Maven with Spring Boot and `spring-boot-starter-security`, and the generated README contains the four-organization setup markers, HTTP Basic/CRL auth notes, and identity lifecycle/revocation guidance.
+- Build files are wired as documented: Gradle with shadow/installDist, Maven with Spring Boot, `spring-boot-starter-security`, JDBC/PostgreSQL, Flyway, and JJWT, and the generated README contains the four-organization setup markers, JWT/PostgreSQL/CRL auth notes, and identity lifecycle/revocation guidance.
 - A custom Java 21 config propagates `21` through all generated files that reference the Java version (and paths/package names use the custom package).
 - The generator normalizes unsafe config defensively and leaves no unresolved template placeholders in the emitted files.
 - Empty configuration falls back to safe defaults (`com.example.fabric`, `supplychain-channel`, `supplychain-java`, Java 17) without placeholders.
@@ -164,7 +164,7 @@ Use this after UI or orchestration changes. Start from a clean workspace if poss
 - [ ] Enter invalid values (for example a package starting with a digit, a channel starting with a digit, or a chaincode ending in `-`/`_`) and confirm inline field errors appear and `Download All`, `Copy`, and `Save File` are disabled with the alert `Fix the generator configuration before exporting.` listing issues. Note that typing strips disallowed characters and lowercases input, so some edits normalize instead of showing an error.
 - [ ] Enter messy but acceptable values (for example `My Channel!`, which is stripped/lowercased to `mychannel` as you type) and confirm preview/export uses the normalized value. Confirm there are no unresolved TypeScript template placeholders; the intentional Spring `@Value("${fabric.*}")` placeholders in `FabricGatewayConfig.java` and `@Value("${app.security.*}")` placeholders in `SecurityConfig.java` should still be present and match keys in `application.yml`.
 - [ ] Switch to `Java 21` and confirm version references update in the previewed files.
-- [ ] Use `Copy` (toast `Copied <file> to clipboard`, button changes to `Copied` then resets), `Save File` (downloads the selected file), and `Download All (11 files)` (ZIP named `<chaincodeName>-starter.zip` with a `<chaincodeName>-starter/` root). If clipboard permission is blocked, confirm the fallback toast `Clipboard access blocked by browser`.
+- [ ] Use `Copy` (toast `Copied <file> to clipboard`, button changes to `Copied` then resets), `Save File` (downloads the selected file), and `Download All (15 files)` (ZIP named `<chaincodeName>-starter.zip` with a `<chaincodeName>-starter/` root). If clipboard permission is blocked, confirm the fallback toast `Clipboard access blocked by browser`.
 - [ ] Switch tabs or roles immediately after copying and confirm no stale timer/toast update occurs.
 
 ### Persistence and fail-closed behavior

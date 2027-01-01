@@ -112,7 +112,8 @@ cmd_create() {
   echo "  Key:       ${msp_dir}/keystore/priv_sk"
   echo
   echo "To use it, point an API instance at these cert/key files (and MSP ${ORG_MSP}),"
-  echo "and set matching APP_SECURITY_USERNAME / APP_SECURITY_PASSWORD (bcrypt) / APP_SECURITY_ROLE=${role}."
+  echo "and set APP_SECURITY_ROLE=${role}. Add a matching login user (bcrypt hash) to"
+  echo "PostgreSQL table app_users with app_role='${role}'; see db/migration/V1__auth_schema.sql."
 }
 
 cmd_revoke() {
@@ -134,7 +135,8 @@ cmd_revoke() {
   echo "Next steps (operational, not automatic):"
   echo "  1. Restart any API container that uses this identity; with FABRIC_CRL_PATH mounted"
   echo "     it will refuse to start because its certificate is revoked."
-  echo "  2. Remove or rotate that API's HTTP Basic credential."
+  echo "  2. Disable/delete or rotate that caller's app_users row (bcrypt) and revoke its"
+  echo "     refresh_tokens rows in PostgreSQL; existing JWTs stay valid until expiry."
   echo "  3. For peers to reject the revoked certificate on-chain, add the updated CRL to"
   echo "     ${ORG_MSP}'s MSP in the channel configuration (channel config update signed"
   echo "     by the org admins). This script does not modify the channel config."

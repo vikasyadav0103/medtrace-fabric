@@ -5,12 +5,13 @@ Generated for Java 17 LTS, Hyperledger Fabric 2.5, and Spring Boot 3.3.
 This bundle is the runnable companion to the FabricLedger simulator:
 
 - `chaincode/` — Fabric Contract API chaincode (Java, Genson) with six transactions, MSPID checks, X.509 `role` attribute RBAC, and custody/state guards.
-- `api/` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK, with HTTP Basic caller authentication and edge role checks (defense in depth on top of chaincode RBAC).
+- `api/` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK, with PostgreSQL-backed JWT login/refresh/logout and edge role checks (defense in depth on top of chaincode RBAC).
 - `README.md` — setup, deployment, and API usage.
 
 ## 1. Prerequisites
 
 - JDK 17 (`java -version`), Gradle 8.x (`gradle -version`), Maven 3.9+ (`mvn -version`).
+- PostgreSQL 14+ reachable from the API process (the default `application.yml` expects `jdbc:postgresql://localhost:5432/fabricledger_auth` with user/password `fabricledger`/`fabricledger`). Flyway creates the auth tables and demo users automatically on startup.
 - Docker Engine with Docker Compose, plus Hyperledger Fabric 2.5 binaries (`peer`, `fabric-ca-client`, `configtxgen`, `osnadmin`) and `jq` on `PATH`.
 - A Fabric network on channel **supplychain-channel** with four organizations whose MSP IDs are `ManufacturerMSP`, `LogisticsMSP`, `RetailerMSP`, and `AuditorMSP`. The chaincode hardcodes these MSP IDs. The examples use domains `manufacturer.example.com`, `logistics.example.com`, `retailer.example.com`, and `auditor.example.com`, with CAs `ca-manufacturer`, `ca-logistics`, `ca-retailer`, and `ca-auditor`.
 - The commands below assume `fabric-samples` is cloned **inside this bundle root** (next to `chaincode/` and `api/`), and that the network was created with Fabric CAs (`-ca`), so each org has an admin MSP and CA TLS certificate on disk.
@@ -120,11 +121,17 @@ For any other Fabric network, run the equivalent `peer lifecycle chaincode` pack
 
 ## 4. Configure and Run the Spring Boot Gateway API
 
-`api/src/main/resources/application.yml` defaults to ManufacturerMSP / Elena and channel `supplychain-channel` / chaincode `supplychain-java`:
+`api/src/main/resources/application.yml` defaults to ManufacturerMSP / Elena, PostgreSQL auth, and channel `supplychain-channel` / chaincode `supplychain-java`:
 
 ```yaml
 server:
   port: 8080
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fabricledger_auth
+    username: fabricledger
+    password: fabricledger
 
 fabric:
   msp-id: ManufacturerMSP
@@ -139,12 +146,15 @@ fabric:
 
 app:
   security:
-    username: elena
-    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
     role: manufacturer
+    jwt:
+      secret: "fabricledger-demo-jwt-secret-change-me-0123456789abcdef"
+      issuer: fabricledger
+      access-token-seconds: 900
+      refresh-token-seconds: 604800
 ```
 
-Paths are resolved relative to the `api/` directory when you run Maven there. Start the API:
+Paths are resolved relative to the `api/` directory when you run Maven there. Start the API (it runs Flyway migration `db/migration/V1__auth_schema.sql` against PostgreSQL on startup):
 
 ```bash
 cd api
@@ -153,13 +163,18 @@ mvn spring-boot:run
 mvn -DskipTests package && java -jar target/fabric-coldchain-api-1.2.0.jar
 ```
 
-Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: `FABRIC_MSP_ID`, `FABRIC_PEER_ENDPOINT`, `FABRIC_OVERRIDE_AUTH`, `FABRIC_TLS_CERT_PATH`, `FABRIC_USER_CERT_PATH`, `FABRIC_PRIVATE_KEY_PATH`, `FABRIC_CRL_PATH`, `FABRIC_CHANNEL_NAME`, `FABRIC_CHAINCODE_NAME`, `APP_SECURITY_USERNAME`, `APP_SECURITY_PASSWORD`, `APP_SECURITY_ROLE`, and `SERVER_PORT`.
+Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `FABRIC_MSP_ID`, `FABRIC_PEER_ENDPOINT`, `FABRIC_OVERRIDE_AUTH`, `FABRIC_TLS_CERT_PATH`, `FABRIC_USER_CERT_PATH`, `FABRIC_PRIVATE_KEY_PATH`, `FABRIC_CRL_PATH`, `FABRIC_CHANNEL_NAME`, `FABRIC_CHAINCODE_NAME`, `APP_SECURITY_ROLE`, `APP_SECURITY_JWT_SECRET`, `APP_SECURITY_JWT_ISSUER`, `APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS`, `APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS`, and `SERVER_PORT`.
 
-**API caller authentication and edge authorization.** The starter enables stateless HTTP Basic authentication (`spring-boot-starter-security`) in `SecurityConfig.java`. Every request must send credentials for the single user configured for that API process (`APP_SECURITY_USERNAME`, `APP_SECURITY_PASSWORD`, `APP_SECURITY_ROLE`). The password must be an encoded Spring Security value with an id prefix such as `{bcrypt}$2a$10$...`; plaintext is rejected at startup. The default YAML hash is the local demo credential `elena:elena-pw`; replace it. Missing or wrong credentials return JSON `401` (`WWW-Authenticate: Basic realm="FabricLedger"`), and an authenticated user whose app role is not allowed for a write endpoint gets JSON `403` with `ACCESS_DENIED_ROLE` before the chaincode is called. Endpoint roles mirror the chaincode: create/dispatch/recall require `manufacturer`, checkpoint requires `logistics`, flag-excursion requires `logistics` or `retailer`, deliver requires `retailer`, and all read endpoints require any authenticated user. The chaincode still enforces MSP + X.509 `role` independently; HTTP Basic without TLS is for local development only.
+**JWT authentication, PostgreSQL persistence, and edge authorization.** The starter is stateless: no HTTP Basic, form login, or server session. `SecurityConfig.java` permits only `POST /api/auth/login`, `POST /api/auth/refresh`, and `POST /api/auth/logout`; every other request needs `Authorization: Bearer <access-token>`.
+
+- `POST /api/auth/login` accepts `{"username","password"}` and checks the bcrypt hash in PostgreSQL table `app_users`. The user's `app_role` must match the API process role `APP_SECURITY_ROLE`; a valid user for another role is rejected with `401`. Success returns `{"accessToken","refreshToken","tokenType":"Bearer","expiresIn":900,"role","username"}`. Demo users seeded by the local migration: `elena / elena-pw` (`manufacturer`), `marcus / marcus-pw` (`logistics`), `priya / priya-pw` (`retailer`), `david / david-pw` (`auditor`). Replace or remove these before any non-local use.
+- Access tokens are HS256 JWTs signed with `APP_SECURITY_JWT_SECRET` (must be at least 32 UTF-8 bytes; the default is a demo value), issued with `iss`, `sub`, `role`, `iat`, and `exp`, and short-lived (`APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS`, default 900). The JWT filter parses the token, requires the token `role` to equal the API's configured `APP_SECURITY_ROLE`, and maps it to a `ROLE_<ROLE>` authority. Missing, invalid, expired, or wrong-API tokens return JSON `401` with `WWW-Authenticate: Bearer realm="FabricLedger"`.
+- Refresh tokens are opaque 256-bit random strings. Only their SHA-256 hex hash is stored in PostgreSQL `refresh_tokens` with expiry and revocation timestamps. `POST /api/auth/refresh` accepts `{"refreshToken"}`, revokes the presented token, and returns a new access + refresh pair (rotation); reused, expired, revoked, or wrong-API refresh tokens return `401`. `POST /api/auth/logout` accepts `{"refreshToken"}` and revokes it (returns `204`). Stateless access tokens are not revoked by logout and stay valid until expiry.
+- Edge role checks (`@PreAuthorize`) mirror the chaincode: create/dispatch/recall require `manufacturer`, checkpoint requires `logistics`, flag-excursion requires `logistics` or `retailer`, deliver requires `retailer`, and all read endpoints require any authenticated role. A token role that lacks the endpoint role gets JSON `403` with `ACCESS_DENIED_ROLE` before the chaincode is called. The chaincode still enforces MSP + X.509 `role` independently. The demo setup serves plain HTTP without TLS and uses a shared demo JWT secret/database password; this is for local development only.
 
 **Revocation check at startup.** When `fabric.crl-path` (`FABRIC_CRL_PATH`) points at a PEM CRL, `FabricGatewayConfig` refuses to start the API if the configured `fabric.user-cert-path` certificate is listed as revoked. Leave it empty to disable the local check. This catches a revoked API identity at the edge; peers also require the CRL to be in the channel MSP configuration before they reject the revoked certificate on-chain.
 
-One API process authenticates as exactly one Fabric identity. To act as another role, start another instance on a different port with that user's certificate, key, MSP, peer endpoint, and TLS hostname override. For example, LogisticsMSP / Marcus on port 8081:
+One API process authenticates as exactly one Fabric identity and accepts only the matching app role. To act as another role, start another instance on a different port with that user's certificate, key, MSP, peer endpoint, TLS hostname override, and `APP_SECURITY_ROLE` (all instances may share the PostgreSQL database and JWT secret). For example, LogisticsMSP / Marcus on port 8081:
 
 ```bash
 export SERVER_PORT=8081
@@ -168,6 +183,7 @@ export FABRIC_PEER_ENDPOINT=localhost:9051
 export FABRIC_OVERRIDE_AUTH=peer0.logistics.example.com
 export FABRIC_USER_CERT_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/signcerts/marcus@logistics.example.com-cert.pem"
 export FABRIC_PRIVATE_KEY_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/keystore/priv_sk"
+export APP_SECURITY_ROLE=logistics
 cd api && mvn spring-boot:run
 ```
 
@@ -186,19 +202,22 @@ For the Retailer instance set `FABRIC_USER_CERT_PATH` / `FABRIC_PRIVATE_KEY_PATH
 
 Base URL: `http://localhost:8080` (or `SERVER_PORT`). Every endpoint produces JSON. Successful writes return the updated lot JSON; reads return chaincode JSON. Chaincode rejections are mapped to `{"status": <http>, "error": "<reason>", "message": "<chaincode message>"}` (404 for missing lots, 403 for role/ownership denials, 409 for duplicate lots, already-recalled/already-flagged lots, recalled-lot updates and already-confirmed deliveries, otherwise 400). When endorsement produces peer error details, `message` contains those chaincode messages joined with `" | "` instead of the generic gRPC wrapper. A failed commit (for example an MVCC read conflict) returns 409 with `"Transaction commit failed: ..."`.
 
-| Method | Path | Chaincode transaction | Required identity | Request body |
+| Method | Path | Chaincode transaction | Required JWT role (and Fabric identity) | Request body |
 | --- | --- | --- | --- | --- |
-| GET | `/api/shipments` | `getAllAssets` | Any enrolled caller (results filtered by role/MSP) | none |
-| GET | `/api/shipments/{id}` | `readAsset` | Any enrolled caller | none |
-| GET | `/api/shipments/{id}/history` | `getAssetHistory` | Any enrolled caller (Auditor for full oversight) | none |
-| POST | `/api/shipments` | `createAsset` | `ManufacturerMSP` + `role=manufacturer` | `{"assetId","name","category","quantity","location","temperatureC","minTempC","maxTempC"}` |
-| POST | `/api/shipments/{id}/dispatch` | `dispatchToCarrier` | `ManufacturerMSP` + `role=manufacturer` | `{"location","temperatureC"}` |
-| POST | `/api/shipments/{id}/checkpoint` | `logCheckpoint` | `LogisticsMSP` + `role=logistics` | `{"location","temperatureC"}` |
-| POST | `/api/shipments/{id}/flag-excursion` | `flagExcursion` | `LogisticsMSP` + `role=logistics` (in custody) **or** `RetailerMSP` + `role=retailer` (inbound) | `{"location","temperatureC"}` |
-| POST | `/api/shipments/{id}/deliver` | `confirmDelivery` | `RetailerMSP` + `role=retailer` | `{"location","temperatureC"}` |
-| POST | `/api/shipments/{id}/recall` | `recallAsset` | `ManufacturerMSP` + `role=manufacturer` | optional `{"location"}` (defaults to the lot's current location) |
+| POST | `/api/auth/login` | none | Public; user role must equal this API's `APP_SECURITY_ROLE` | `{"username","password"}` |
+| POST | `/api/auth/refresh` | none | Public; valid unrevoked refresh token for this API's role | `{"refreshToken"}` |
+| POST | `/api/auth/logout` | none | Public; revokes the supplied refresh token | `{"refreshToken"}` |
+| GET | `/api/shipments` | `getAllAssets` | Any authenticated role with a token issued for this API | none |
+| GET | `/api/shipments/{id}` | `readAsset` | Any authenticated role with a token issued for this API | none |
+| GET | `/api/shipments/{id}/history` | `getAssetHistory` | Any authenticated role with a token issued for this API (Auditor for full oversight) | none |
+| POST | `/api/shipments` | `createAsset` | `manufacturer` (`ManufacturerMSP` + `role=manufacturer`) | `{"assetId","name","category","quantity","location","temperatureC","minTempC","maxTempC"}` |
+| POST | `/api/shipments/{id}/dispatch` | `dispatchToCarrier` | `manufacturer` (`ManufacturerMSP` + `role=manufacturer`) | `{"location","temperatureC"}` |
+| POST | `/api/shipments/{id}/checkpoint` | `logCheckpoint` | `logistics` (`LogisticsMSP` + `role=logistics`) | `{"location","temperatureC"}` |
+| POST | `/api/shipments/{id}/flag-excursion` | `flagExcursion` | `logistics` (in custody) **or** `retailer` (inbound) | `{"location","temperatureC"}` |
+| POST | `/api/shipments/{id}/deliver` | `confirmDelivery` | `retailer` (`RetailerMSP` + `role=retailer`) | `{"location","temperatureC"}` |
+| POST | `/api/shipments/{id}/recall` | `recallAsset` | `manufacturer` (`ManufacturerMSP` + `role=manufacturer`) | optional `{"location"}` (defaults to the lot's current location) |
 
-Example session with three API instances: `$MFG` on port 8080 (ManufacturerMSP, demo Basic user `elena:elena-pw`), `$LOG` on port 8081 (LogisticsMSP, demo `marcus:marcus-pw`), and `$RET` on port 8082 (RetailerMSP, demo `priya:priya-pw`).
+Example session with three API instances: `$MFG` on port 8080 (ManufacturerMSP, demo login `elena / elena-pw`), `$LOG` on port 8081 (LogisticsMSP, demo `marcus / marcus-pw`), and `$RET` on port 8082 (RetailerMSP, demo `priya / priya-pw`). Each API issues tokens only for users whose `app_role` matches its `APP_SECURITY_ROLE`, and rejects a token minted by another role's API.
 
 ```bash
 MFG=http://localhost:8080
@@ -208,8 +227,20 @@ RET=http://localhost:8082
 # Unauthenticated requests are rejected with HTTP 401 (JSON body):
 curl -sS -i "$MFG/api/shipments"
 
+# 0. Log in against each API and keep the access + refresh tokens:
+MFG_LOGIN=$(curl -sS -X POST "$MFG/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username":"elena","password":"elena-pw"}')
+MFG_TOKEN=$(echo "$MFG_LOGIN" | jq -r .accessToken)
+MFG_REFRESH=$(echo "$MFG_LOGIN" | jq -r .refreshToken)
+
+LOG_TOKEN=$(curl -sS -X POST "$LOG/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username":"marcus","password":"marcus-pw"}' | jq -r .accessToken)
+
+RET_TOKEN=$(curl -sS -X POST "$RET/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username":"priya","password":"priya-pw"}' | jq -r .accessToken)
+
 # 1. createAsset (manufacturer)
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
+curl -sS -X POST "$MFG/api/shipments" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' -d '{
   "assetId": "LOT-2026-0201",
   "name": "Insulin Vial Crate B1",
   "category": "Cold-Chain Biologics",
@@ -221,33 +252,43 @@ curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: applic
 }'
 
 # 2. dispatchToCarrier (manufacturer) -> owner LogisticsMSP, status In Transit
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \
+curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Basel Loading Dock 3","temperatureC":4.1}'
 
 # 3. logCheckpoint (logistics) -> stays In Transit while in range; out-of-range auto-flags Excursion Flagged
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Gotthard Freight Corridor","temperatureC":3.4}'
 
 # 4a. flagExcursion (logistics while in custody, or retailer for an inbound lot) -> status Excursion Flagged
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 4b. Alternative: logCheckpoint itself auto-flags when the reading is outside [minTempC, maxTempC]
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 5. confirmDelivery (retailer) -> owner RetailerMSP, status Delivered
-curl -sS -u priya:priya-pw -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \
+curl -sS -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H "Authorization: Bearer $RET_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Zurich Central Depot","temperatureC":5.2}'
 
 # 6. recallAsset (manufacturer) -> status Recalled, allowed once from any non-recalled state
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \
+curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' \
   -d '{"location":"Basel Plant A"}'
 
 # Reads
-curl -sS -u elena:elena-pw "$MFG/api/shipments"
-curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201"
-curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201/history"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments/LOT-2026-0201"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments/LOT-2026-0201/history"
+
+# Refresh rotation: the old refresh token is revoked immediately, so store the new pair.
+REFRESHED=$(curl -sS -X POST "$MFG/api/auth/refresh" -H 'Content-Type: application/json' \
+  -d "{\"refreshToken\":\"$MFG_REFRESH\"}")
+MFG_TOKEN=$(echo "$REFRESHED" | jq -r .accessToken)
+MFG_REFRESH=$(echo "$REFRESHED" | jq -r .refreshToken)
+
+# Logout revokes the refresh token (204). The short-lived access token remains valid until exp.
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MFG/api/auth/logout" \
+  -H 'Content-Type: application/json' -d "{\"refreshToken\":\"$MFG_REFRESH\"}"
 ```
 
 HTTP error responses are JSON `{"status": <http>, "error": "<reason>", "message": "<text>"}`. Authentication failures return `401`; role denials enforced at the API edge return `403` with a message containing `ACCESS_DENIED_ROLE`; chaincode rejections keep the mapping described above (404/403/409/400); commit failures return `409`.
@@ -258,7 +299,7 @@ HTTP error responses are JSON `{"status": <http>, "error": "<reason>", "message"
 - **Where admin belongs:** each organization's Fabric admin identity (`Admin@<domain>`, admin OU) and CA admin credential perform governance out of band (identity registration, channel membership/config updates, chaincode lifecycle approve/commit). Keep CA admin secrets private; anyone who can register identities can mint any `role` attribute.
 - **Identity lifecycle with Fabric CA:** register a client with `--id.attrs 'role=<role>:ecert'`, enroll it, and use a new identity to change a role (attributes are baked into the certificate).
 - **Offboarding / revocation:** revoke at the CA and regenerate the CRL, e.g. `FABRIC_CA_CLIENT_HOME=<org-admin-home> fabric-ca-client revoke -e <id.name> --caname ca-<org> --gencrl --tls.certfiles <ca-cert>` (or `fabric-ca-client gencrl`). Point the running API's `FABRIC_CRL_PATH` file/mount at the new CRL and restart it so the startup check refuses a revoked certificate. For peers to reject the revoked certificate during endorsement/validation, the CRL must also be added to that organization's MSP config in the channel configuration (channel config update signed by org admins).
-- **API edge credential:** rotate `APP_SECURITY_PASSWORD` (new encoded hash) when a caller leaves or changes role. HTTP Basic is a local-development stand-in; production should use OIDC/JWT or mTLS at a TLS-terminating ingress and map the authenticated principal to the Fabric identity.
+- **API users, refresh tokens, and JWT secret:** local users live in PostgreSQL `app_users` (bcrypt hashes) and refresh tokens in `refresh_tokens` (SHA-256 hashes only). Disable or delete a user row to block new logins/refreshes, and call `POST /api/auth/logout` or revoke rows to invalidate refresh tokens; already-issued stateless access tokens stay valid until `exp` (default 15 minutes), so keep access-token TTL short. Rotate `APP_SECURITY_JWT_SECRET` across all API instances together to invalidate every access token, and rotate database credentials with the secret manager. This local JWT/Postgres setup is still a development stand-in; production should terminate TLS, use strong per-environment secrets, and consider OIDC/mTLS at the ingress.
 
 ## 7. Chaincode State Machine and Error Codes
 
@@ -275,8 +316,8 @@ Error payload codes returned in `ChaincodeException`: `ACCESS_DENIED_ROLE`, `ACC
 
 ## 8. Security and Limitations
 
-- **Development starter, not production-hardened.** The API requires HTTP Basic credentials and enforces edge role checks, but it serves plain HTTP, uses a single local demo credential per API process, has no CORS policy, and signs transactions with one local PEM private key. Do not expose it to untrusted networks.
-- **In production**, terminate TLS in front of the API, replace HTTP Basic with OAuth2/OIDC or mTLS and a secret manager, store private keys in an HSM or KMS (not an unencrypted file on disk), issue one identity per human or service with least-privilege `role` attributes, and propagate CA CRLs into channel MSP configuration.
+- **Development starter, not production-hardened.** The API requires JWT Bearer tokens from PostgreSQL users and enforces edge role checks, but it serves plain HTTP (tokens and passwords travel in clear text), ships shared demo credentials, a demo JWT secret, and local demo users, has no CORS policy, does not revoke stateless access tokens before expiry, has no refresh-token reuse detection beyond rotation rejection, and signs Fabric transactions with one local PEM private key. Do not expose it to untrusted networks.
+- **In production**, terminate TLS in front of the API, replace demo users/secrets with managed credentials and an OIDC/mTLS ingress (or a hardened identity service of your choice), store private keys in an HSM or KMS (not an unencrypted file on disk), issue one identity per human or service with least-privilege `role` attributes, restrict PostgreSQL network access and backups, and propagate CA CRLs into channel MSP configuration.
 - **RBAC trusts the CA.** The chaincode enforces MSPID + the `role` X.509 attribute, so CA registration policy and admin credential protection are part of your security boundary. Role attributes are fixed at enrollment; use a new identity to change a role.
 - **Single identity per API process.** Run separate instances (ports/configuration) to act as different roles; a process configured as ManufacturerMSP cannot perform logistics or retailer transactions.
 - **Four-org topology required.** MSP IDs are hardcoded to ManufacturerMSP, LogisticsMSP, RetailerMSP, and AuditorMSP. Stock test-network is a two-org network and must be adapted, including endorsement policy and deploying/approving on the participating orgs.

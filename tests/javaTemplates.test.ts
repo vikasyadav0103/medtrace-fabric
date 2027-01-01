@@ -62,9 +62,9 @@ test('identifier normalizers repair unsafe config values and fall back when empt
   assert.equal(normalizeChaincodeName('!!!', 'fallback-cc'), 'fallback-cc');
 });
 
-test('default config generates the documented 11-file starter kit layout', () => {
+test('default config generates the documented 15-file starter kit layout', () => {
   const files = buildJavaStarterFiles(DEFAULT_CONFIG);
-  assert.equal(files.length, 11);
+  assert.equal(files.length, 15);
   assert.equal(new Set(files.map((f) => f.path)).size, files.length);
   assert.equal(new Set(files.map((f) => f.name)).size, files.length);
 
@@ -77,9 +77,13 @@ test('default config generates the documented 11-file starter kit layout', () =>
       'chaincode/settings.gradle',
       'api/src/main/java/com/example/fabric/api/FabricLedgerApiApplication.java',
       'api/src/main/java/com/example/fabric/api/FabricGatewayConfig.java',
+      'api/src/main/java/com/example/fabric/api/JwtService.java',
+      'api/src/main/java/com/example/fabric/api/AuthService.java',
+      'api/src/main/java/com/example/fabric/api/AuthController.java',
       'api/src/main/java/com/example/fabric/api/SecurityConfig.java',
       'api/src/main/java/com/example/fabric/api/AssetController.java',
       'api/src/main/resources/application.yml',
+      'api/src/main/resources/db/migration/V1__auth_schema.sql',
       'api/pom.xml',
       'README.md',
     ]
@@ -97,8 +101,12 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   const contract = file(files, 'SupplyChainContract.java').content;
   const app = file(files, 'FabricLedgerApiApplication.java').content;
   const gateway = file(files, 'FabricGatewayConfig.java').content;
+  const jwt = file(files, 'JwtService.java').content;
+  const auth = file(files, 'AuthService.java').content;
+  const authController = file(files, 'AuthController.java').content;
   const security = file(files, 'SecurityConfig.java').content;
   const controller = file(files, 'AssetController.java').content;
+  const migration = file(files, 'V1__auth_schema.sql').content;
 
   assert.match(asset, /^package com\.example\.fabric\.chaincode;/);
   assert.match(asset, /public final class Asset/);
@@ -140,16 +148,60 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   assert.match(gateway, /@Value\("\\?\$\{fabric\.crl-path\}"\)/);
   assert.match(gateway, /X509CRL/);
   assert.match(gateway, /assertNotRevoked\(cert\)/);
+  assert.match(jwt, /^package com\.example\.fabric\.api;/);
+  assert.match(jwt, /Jwts\.builder\(\)/);
+  assert.match(jwt, /Keys\.hmacShaKeyFor/);
+  assert.match(jwt, /signWith\(key\)/);
+  assert.match(jwt, /verifyWith\(key\)/);
+  assert.match(jwt, /claim\("role", role\)/);
+  assert.match(jwt, /at least 32 bytes/);
+
+  assert.match(auth, /^package com\.example\.fabric\.api;/);
+  assert.match(auth, /JdbcTemplate/);
+  assert.match(auth, /@Transactional/);
+  assert.match(auth, /FROM app_users WHERE username = \?/);
+  assert.match(auth, /passwordEncoder\.matches/);
+  assert.match(auth, /apiRole\.equals\(user\.role\(\)\)/);
+  assert.match(auth, /INSERT INTO refresh_tokens/);
+  assert.match(auth, /UPDATE refresh_tokens SET revoked_at = \? WHERE id = \? AND revoked_at IS NULL/);
+  assert.match(auth, /MessageDigest\.getInstance\("SHA-256"\)/);
+  assert.match(auth, /SecureRandom/);
+
+  assert.match(authController, /^package com\.example\.fabric\.api;/);
+  assert.match(authController, /@RequestMapping\("\/api\/auth"\)/);
+  assert.match(authController, /@PostMapping\("\/login"\)/);
+  assert.match(authController, /@PostMapping\("\/refresh"\)/);
+  assert.match(authController, /@PostMapping\("\/logout"\)/);
+  assert.match(authController, /@ExceptionHandler\(AuthenticationException\.class\)/);
+  assert.match(authController, /HttpStatus\.UNAUTHORIZED/);
+
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS app_users/);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS refresh_tokens/);
+  assert.match(migration, /password_hash VARCHAR\(100\) NOT NULL/);
+  assert.match(migration, /token_hash CHAR\(64\) NOT NULL UNIQUE/);
+  assert.match(migration, /revoked_at TIMESTAMPTZ/);
+  assert.match(migration, /'elena', '\$2a\$10\$[^']+', 'manufacturer'/);
+  assert.match(migration, /'marcus', '\$2a\$10\$[^']+', 'logistics'/);
+  assert.match(migration, /'priya', '\$2a\$10\$[^']+', 'retailer'/);
+  assert.match(migration, /'david', '\$2a\$10\$[^']+', 'auditor'/);
+
   assert.match(security, /^package com\.example\.fabric\.api;/);
   assert.match(security, /@EnableMethodSecurity/);
   assert.match(security, /SecurityFilterChain securityFilterChain/);
-  assert.match(security, /httpBasic\(Customizer\.withDefaults\(\)\)/);
+  assert.match(security, /httpBasic\(AbstractHttpConfigurer::disable\)/);
+  assert.match(security, /requestMatchers\("\/api\/auth\/login", "\/api\/auth\/refresh", "\/api\/auth\/logout"\)\.permitAll\(\)/);
   assert.match(security, /anyRequest\(\)\.authenticated\(\)/);
-  assert.match(security, /createDelegatingPasswordEncoder\(\)/);
-  assert.match(security, /InMemoryUserDetailsManager/);
-  assert.match(security, /plaintext is not allowed/);
+  assert.match(security, /BCryptPasswordEncoder/);
+  assert.match(security, /OncePerRequestFilter/);
+  assert.match(security, /JwtService\.AccessTokenClaims/);
+  assert.match(security, /ROLE_/);
   assert.match(security, /ACCESS_DENIED_ROLE/);
-  assert.match(security, /WWW-Authenticate/);
+  assert.match(security, /WWW_AUTHENTICATE, "Bearer realm=/);
+  assert.doesNotMatch(security, /UserDetailsService/);
+  assert.doesNotMatch(security, /InMemoryUserDetailsManager/);
+  assert.doesNotMatch(security, /createDelegatingPasswordEncoder/);
+  assert.doesNotMatch(security, /plaintext is not allowed/);
+  assert.doesNotMatch(security, /httpBasic\(Customizer/);
   assert.equal((controller.match(/@PostMapping/g) ?? []).length, 6);
   assert.equal((controller.match(/@GetMapping/g) ?? []).length, 3);
   assert.equal((controller.match(/@PreAuthorize/g) ?? []).length, 6);
@@ -163,14 +215,18 @@ test('generated Java sources expose the RBAC contract, Spring Boot entry point a
   assert.match(controller, /"recallAsset"/);
 });
 
-test('every @Value placeholder in FabricGatewayConfig and SecurityConfig is defined in application.yml', () => {
+test('every @Value placeholder in the gateway, JWT service, auth service and security config is defined in application.yml', () => {
   const files = buildJavaStarterFiles(DEFAULT_CONFIG);
   const gateway = file(files, 'FabricGatewayConfig.java').content;
+  const jwt = file(files, 'JwtService.java').content;
+  const auth = file(files, 'AuthService.java').content;
   const security = file(files, 'SecurityConfig.java').content;
   const yaml = file(files, 'application.yml').content;
 
-  const placeholders = [...gateway.matchAll(/@Value\("\\?\$\{([^}]+)\}"\)/g)].map((match) => match[1]);
-  assert.deepEqual(placeholders, [
+  const placeholdersOf = (source: string) =>
+    [...source.matchAll(/@Value\("\\?\$\{([^}]+)\}"\)/g)].map((match) => match[1]);
+  const fabricPlaceholders = placeholdersOf(gateway);
+  assert.deepEqual(fabricPlaceholders, [
     'fabric.msp-id',
     'fabric.peer-endpoint',
     'fabric.override-auth',
@@ -181,23 +237,27 @@ test('every @Value placeholder in FabricGatewayConfig and SecurityConfig is defi
     'fabric.channel-name',
     'fabric.chaincode-name',
   ]);
-
-  for (const key of placeholders) {
+  for (const key of fabricPlaceholders) {
     const property = key.replace(/^fabric\./, '');
     assert.match(yaml, new RegExp(`^  ${property}: \\S+`, 'm'), `application.yml is missing ${key}`);
   }
 
-  const securityPlaceholders = [...security.matchAll(/@Value\("\\?\$\{([^}]+)\}"\)/g)].map((match) => match[1]);
-  assert.deepEqual(securityPlaceholders, [
-    'app.security.username',
-    'app.security.password',
-    'app.security.role',
+  assert.deepEqual(placeholdersOf(jwt), [
+    'app.security.jwt.secret',
+    'app.security.jwt.issuer',
+    'app.security.jwt.access-token-seconds',
   ]);
-  for (const key of securityPlaceholders) {
-    const property = key.replace(/^app\.security\./, '');
-    assert.match(yaml, new RegExp(`^    ${property}: \\S+`, 'm'), `application.yml is missing ${key}`);
+  assert.deepEqual(placeholdersOf(auth), [
+    'app.security.role',
+    'app.security.jwt.refresh-token-seconds',
+  ]);
+  assert.deepEqual(placeholdersOf(security), ['app.security.role']);
+  for (const key of ['app.security.jwt.secret', 'app.security.jwt.issuer', 'app.security.jwt.access-token-seconds', 'app.security.jwt.refresh-token-seconds']) {
+    const property = key.split('.').pop();
+    assert.match(yaml, new RegExp(`^      ${property}: \\S+$`, 'm'), `application.yml is missing ${key}`);
   }
 
+  assert.match(yaml, /^spring:\n  datasource:\n    url: jdbc:postgresql:\/\/localhost:5432\/fabricledger_auth\n    username: fabricledger\n    password: fabricledger$/m);
   assert.match(yaml, /^  msp-id: ManufacturerMSP$/m);
   assert.match(yaml, /^  peer-endpoint: localhost:7051$/m);
   assert.match(yaml, /^  override-auth: peer0\.manufacturer\.example\.com$/m);
@@ -205,8 +265,13 @@ test('every @Value placeholder in FabricGatewayConfig and SecurityConfig is defi
   assert.match(yaml, /^  channel-name: supplychain-channel$/m);
   assert.match(yaml, /^  chaincode-name: supplychain-java$/m);
   assert.match(yaml, /^  port: 8080$/m);
-  assert.match(yaml, /^app:\n  security:\n    username: elena\n    password: "\{bcrypt\}\$2a\$10\$/m);
   assert.match(yaml, /^    role: manufacturer$/m);
+  assert.match(yaml, /^      secret: "fabricledger-demo-jwt-secret-change-me-0123456789abcdef"$/m);
+  assert.match(yaml, /^      issuer: fabricledger$/m);
+  assert.match(yaml, /^      access-token-seconds: 900$/m);
+  assert.match(yaml, /^      refresh-token-seconds: 604800$/m);
+  assert.doesNotMatch(yaml, /app\.security\.username|APP_SECURITY_USERNAME/);
+  assert.doesNotMatch(yaml, /^    password: "\{bcrypt\}/m);
 });
 
 test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and the four-org README', () => {
@@ -229,6 +294,14 @@ test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and
   assert.match(pom, /<groupId>com\.example\.fabric<\/groupId>/);
   assert.match(pom, /<artifactId>spring-boot-maven-plugin<\/artifactId>/);
   assert.match(pom, /<artifactId>spring-boot-starter-security<\/artifactId>/);
+  assert.match(pom, /<artifactId>spring-boot-starter-jdbc<\/artifactId>/);
+  assert.match(pom, /<groupId>org\.postgresql<\/groupId>\n            <artifactId>postgresql<\/artifactId>/);
+  assert.match(pom, /<artifactId>flyway-core<\/artifactId>/);
+  assert.match(pom, /<artifactId>flyway-database-postgresql<\/artifactId>/);
+  assert.match(pom, /<jjwt\.version>0\.12\.6<\/jjwt\.version>/);
+  assert.match(pom, /<artifactId>jjwt-api<\/artifactId>/);
+  assert.match(pom, /<artifactId>jjwt-impl<\/artifactId>/);
+  assert.match(pom, /<artifactId>jjwt-jackson<\/artifactId>/);
   assert.match(pom, /<java\.version>17<\/java\.version>/);
   assert.match(pom, /<version>\$\{fabric-gateway\.version\}<\/version>/);
   assert.match(pom, /<version>\$\{grpc\.version\}<\/version>/);
@@ -246,18 +319,28 @@ test('build files are wired for Gradle shadow+installDist, Maven Spring Boot and
     'supplychain-channel',
     'supplychain-java',
     '/api/shipments',
+    '/api/auth/login',
+    '/api/auth/refresh',
+    '/api/auth/logout',
     'flag-excursion',
     'minTempC < maxTempC',
     'Stock `fabric-samples/test-network` only defines `Org1MSP` and `Org2MSP`',
-    'HTTP Basic',
-    'APP_SECURITY_PASSWORD',
+    'JWT',
+    'Authorization: Bearer $MFG_TOKEN',
+    'PostgreSQL',
+    'Flyway',
+    'APP_SECURITY_JWT_SECRET',
+    'APP_SECURITY_ROLE',
+    'refresh token',
+    'tokenType',
     'FABRIC_CRL_PATH',
     'No super-admin on the ledger',
     'fabric-ca-client revoke -e',
-    'curl -sS -u elena:elena-pw',
   ]) {
     assert.ok(readme.includes(text), `starter README should mention: ${text}`);
   }
+  assert.equal(readme.includes('APP_SECURITY_PASSWORD'), false, 'starter README should not mention removed HTTP Basic password env');
+  assert.equal(readme.includes('curl -sS -u elena:elena-pw'), false, 'starter README should not use curl HTTP Basic examples');
 });
 
 test('custom Java 21 configuration propagates through every generated file', () => {
@@ -272,9 +355,15 @@ test('custom Java 21 configuration propagates through every generated file', () 
   assert.ok(files.some((f) => f.path === 'chaincode/src/main/java/org/acme/cold/chaincode/SupplyChainContract.java'));
   assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/AssetController.java'));
   assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/SecurityConfig.java'));
+  assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/JwtService.java'));
+  assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/AuthService.java'));
+  assert.ok(files.some((f) => f.path === 'api/src/main/java/org/acme/cold/api/AuthController.java'));
 
   const contract = file(files, 'SupplyChainContract.java').content;
   const app = file(files, 'FabricLedgerApiApplication.java').content;
+  const jwt = file(files, 'JwtService.java').content;
+  const auth = file(files, 'AuthService.java').content;
+  const authController = file(files, 'AuthController.java').content;
   const yaml = file(files, 'application.yml').content;
   const pom = file(files, 'pom.xml').content;
   const buildGradle = file(files, 'build.gradle').content;
@@ -284,6 +373,9 @@ test('custom Java 21 configuration propagates through every generated file', () 
   assert.match(contract, /^package org\.acme\.cold\.chaincode;/);
   assert.match(contract, /name = "cold-chain-cc"/);
   assert.match(app, /^package org\.acme\.cold\.api;/);
+  assert.match(jwt, /^package org\.acme\.cold\.api;/);
+  assert.match(auth, /^package org\.acme\.cold\.api;/);
+  assert.match(authController, /^package org\.acme\.cold\.api;/);
   assert.match(yaml, /^  channel-name: cold-chain$/m);
   assert.match(yaml, /^  chaincode-name: cold-chain-cc$/m);
   assert.match(pom, /<groupId>org\.acme\.cold<\/groupId>/);

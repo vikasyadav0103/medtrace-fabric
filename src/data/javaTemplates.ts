@@ -709,33 +709,356 @@ public class FabricGatewayConfig {
 `,
     },
     {
+      path: `api/src/main/java/${pkgPath}/api/JwtService.java`,
+      name: 'JwtService.java',
+      folder: 'Spring Boot API',
+      language: 'java',
+      description: 'Signs and validates short-lived HMAC JWT access tokens with issuer, subject, role and expiry.',
+      content: `package ${pkg}.api;
+
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Date;
+
+@Service
+public class JwtService {
+
+    private final SecretKey key;
+    private final String issuer;
+    private final long accessTokenSeconds;
+
+    public JwtService(
+            @Value("\${app.security.jwt.secret}") String secret,
+            @Value("\${app.security.jwt.issuer}") String issuer,
+            @Value("\${app.security.jwt.access-token-seconds}") long accessTokenSeconds) {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("app.security.jwt.secret must be at least 32 bytes of UTF-8");
+        }
+        if (issuer == null || issuer.isBlank()) {
+            throw new IllegalStateException("app.security.jwt.issuer must not be blank");
+        }
+        if (accessTokenSeconds <= 0) {
+            throw new IllegalStateException("app.security.jwt.access-token-seconds must be positive");
+        }
+        this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.issuer = issuer.trim();
+        this.accessTokenSeconds = accessTokenSeconds;
+    }
+
+    public long accessTokenSeconds() {
+        return accessTokenSeconds;
+    }
+
+    public String createAccessToken(String username, String role) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .issuer(issuer)
+                .subject(username)
+                .claim("role", role)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusSeconds(accessTokenSeconds)))
+                .signWith(key)
+                .compact();
+    }
+
+    public AccessTokenClaims parseAccessToken(String token) {
+        try {
+            Claims claims = Jwts.parser()
+                    .verifyWith(key)
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+            String username = claims.getSubject();
+            String role = claims.get("role", String.class);
+            if (!issuer.equals(claims.getIssuer()) || username == null || username.isBlank()
+                    || role == null || role.isBlank()) {
+                throw new JwtException("Access token has invalid claims");
+            }
+            return new AccessTokenClaims(username, role);
+        } catch (JwtException | IllegalArgumentException e) {
+            throw new JwtException("Invalid or expired access token", e);
+        }
+    }
+
+    public record AccessTokenClaims(String username, String role) {}
+}
+`,
+    },
+    {
+      path: `api/src/main/java/${pkgPath}/api/AuthService.java`,
+      name: 'AuthService.java',
+      folder: 'Spring Boot API',
+      language: 'java',
+      description: 'PostgreSQL-backed login, rotating refresh tokens (stored hashed), and logout.',
+      content: `package ${pkg}.api;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.Set;
+
+@Service
+public class AuthService {
+
+    private static final Set<String> ALLOWED_ROLES = Set.of("manufacturer", "logistics", "retailer", "auditor");
+
+    private final JdbcTemplate jdbc;
+    private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
+    private final String apiRole;
+    private final long refreshTokenSeconds;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    public AuthService(
+            JdbcTemplate jdbc,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService,
+            @Value("\${app.security.role}") String role,
+            @Value("\${app.security.jwt.refresh-token-seconds}") long refreshTokenSeconds) {
+        this.jdbc = jdbc;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.apiRole = role == null ? "" : role.trim().toLowerCase();
+        if (!ALLOWED_ROLES.contains(this.apiRole)) {
+            throw new IllegalStateException("app.security.role must be one of " + ALLOWED_ROLES + ", got: " + role);
+        }
+        if (refreshTokenSeconds <= 0) {
+            throw new IllegalStateException("app.security.jwt.refresh-token-seconds must be positive");
+        }
+        this.refreshTokenSeconds = refreshTokenSeconds;
+    }
+
+    public TokenResponse login(String username, String password) {
+        String normalizedUser = username == null ? "" : username.trim();
+        String submittedPassword = password == null ? "" : password;
+        UserRow user = jdbc.query(
+                        "SELECT id, username, password_hash, app_role, enabled FROM app_users WHERE username = ?",
+                        (rs, rowNum) -> new UserRow(
+                                rs.getLong("id"),
+                                rs.getString("username"),
+                                rs.getString("password_hash"),
+                                rs.getString("app_role"),
+                                rs.getBoolean("enabled")),
+                        normalizedUser)
+                .stream()
+                .findFirst()
+                .orElse(null);
+        if (user == null || !user.enabled() || !apiRole.equals(user.role())
+                || !passwordEncoder.matches(submittedPassword, user.passwordHash())) {
+            throw new BadCredentialsException("Invalid username or password for this API role.");
+        }
+        return issueTokens(user.id(), user.username(), user.role());
+    }
+
+    @Transactional
+    public TokenResponse refresh(String rawRefreshToken) {
+        String raw = rawRefreshToken == null ? "" : rawRefreshToken.trim();
+        if (raw.isEmpty()) {
+            throw new BadCredentialsException("Invalid or expired refresh token.");
+        }
+        String tokenHash = sha256(raw);
+        RefreshRow token = jdbc.query(
+                        "SELECT rt.id, rt.expires_at, rt.revoked_at, u.id AS user_id, u.username, "
+                                + "u.app_role, u.enabled FROM refresh_tokens rt "
+                                + "JOIN app_users u ON u.id = rt.user_id WHERE rt.token_hash = ?",
+                        (rs, rowNum) -> new RefreshRow(
+                                rs.getLong("id"),
+                                rs.getLong("user_id"),
+                                rs.getTimestamp("expires_at").toInstant(),
+                                rs.getTimestamp("revoked_at") == null
+                                        ? null
+                                        : rs.getTimestamp("revoked_at").toInstant(),
+                                rs.getString("username"),
+                                rs.getString("app_role"),
+                                rs.getBoolean("enabled")),
+                        tokenHash)
+                .stream()
+                .findFirst()
+                .orElse(null);
+        Instant now = Instant.now();
+        if (token == null || token.revokedAt() != null || !token.expiresAt().isAfter(now)
+                || !token.enabled() || !apiRole.equals(token.role())) {
+            throw new BadCredentialsException("Invalid or expired refresh token.");
+        }
+        int rotated = jdbc.update(
+                "UPDATE refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                Timestamp.from(now), token.id());
+        if (rotated != 1) {
+            throw new BadCredentialsException("Invalid or expired refresh token.");
+        }
+        return issueTokens(token.userId(), token.username(), token.role());
+    }
+
+    public void logout(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return;
+        }
+        jdbc.update(
+                "UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+                Timestamp.from(Instant.now()), sha256(rawRefreshToken.trim()));
+    }
+
+    private TokenResponse issueTokens(long userId, String username, String role) {
+        String accessToken = jwtService.createAccessToken(username, role);
+        String rawRefreshToken = newRefreshToken();
+        Instant expiresAt = Instant.now().plusSeconds(refreshTokenSeconds);
+        jdbc.update(
+                "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)",
+                userId, sha256(rawRefreshToken), Timestamp.from(expiresAt));
+        return new TokenResponse(
+                accessToken,
+                rawRefreshToken,
+                "Bearer",
+                jwtService.accessTokenSeconds(),
+                role,
+                username);
+    }
+
+    private String newRefreshToken() {
+        byte[] bytes = new byte[32];
+        secureRandom.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    public record TokenResponse(String accessToken, String refreshToken, String tokenType,
+                                long expiresIn, String role, String username) {}
+
+    private record UserRow(long id, String username, String passwordHash, String role, boolean enabled) {}
+
+    private record RefreshRow(long id, long userId, Instant expiresAt, Instant revokedAt,
+                              String username, String role, boolean enabled) {}
+}
+`,
+    },
+    {
+      path: `api/src/main/java/${pkgPath}/api/AuthController.java`,
+      name: 'AuthController.java',
+      folder: 'Spring Boot API',
+      language: 'java',
+      description: 'Login, refresh-token rotation, and logout endpoints with JSON 401 responses.',
+      content: `package ${pkg}.api;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    private final AuthService authService;
+
+    public AuthController(AuthService authService) {
+        this.authService = authService;
+    }
+
+    @PostMapping("/login")
+    public AuthService.TokenResponse login(@RequestBody(required = false) LoginRequest request) {
+        return authService.login(
+                request == null ? null : request.username(),
+                request == null ? null : request.password());
+    }
+
+    @PostMapping("/refresh")
+    public AuthService.TokenResponse refresh(@RequestBody(required = false) RefreshRequest request) {
+        return authService.refresh(request == null ? null : request.refreshToken());
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(@RequestBody(required = false) RefreshRequest request) {
+        authService.logout(request == null ? null : request.refreshToken());
+        return ResponseEntity.noContent().build();
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<Map<String, Object>> handleAuthenticationException(AuthenticationException e) {
+        String message = (e.getMessage() == null || e.getMessage().isBlank())
+                ? "Invalid credentials or token."
+                : e.getMessage();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("status", HttpStatus.UNAUTHORIZED.value());
+        body.put("error", HttpStatus.UNAUTHORIZED.getReasonPhrase());
+        body.put("message", message);
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+    }
+
+    public record LoginRequest(String username, String password) {}
+    public record RefreshRequest(String refreshToken) {}
+}
+`,
+    },
+    {
       path: `api/src/main/java/${pkgPath}/api/SecurityConfig.java`,
       name: 'SecurityConfig.java',
       folder: 'Spring Boot API',
       language: 'java',
-      description: 'HTTP Basic caller authentication and edge role checks with JSON 401/403 responses (defense in depth before chaincode RBAC).',
+      description: 'JWT Bearer authentication, JSON 401/403 responses and edge role checks (defense in depth before chaincode RBAC).',
       content: `package ${pkg}.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.jsonwebtoken.JwtException;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.config.Customizer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -747,51 +1070,47 @@ public class SecurityConfig {
 
     @Bean
     public PasswordEncoder passwordEncoder() {
-        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        return new BCryptPasswordEncoder();
     }
 
     @Bean
-    public UserDetailsService userDetailsService(
-            @Value("\${app.security.username}") String username,
-            @Value("\${app.security.password}") String password,
-            @Value("\${app.security.role}") String role) {
-        String normalizedUser = username.trim();
-        String normalizedRole = role.trim().toLowerCase();
-        if (normalizedUser.isEmpty()) {
-            throw new IllegalStateException("app.security.username must not be blank");
-        }
-        if (!ALLOWED_ROLES.contains(normalizedRole)) {
-            throw new IllegalStateException("app.security.role must be one of " + ALLOWED_ROLES + ", got: " + role);
-        }
-        if (!password.startsWith("{") || password.indexOf('}') < 2) {
-            throw new IllegalStateException(
-                    "app.security.password must be an encoded Spring Security password (for example {bcrypt}$2a$10$...); plaintext is not allowed");
-        }
-        UserDetails user = User.withUsername(normalizedUser)
-                .password(password)
-                .roles(normalizedRole.toUpperCase())
-                .build();
-        return new InMemoryUserDetailsManager(user);
-    }
-
-    @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            ObjectMapper objectMapper,
+            JwtService jwtService,
+            @Value("\${app.security.role}") String role) throws Exception {
+        String apiRole = normalizeRole(role);
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .httpBasic(Customizer.withDefaults())
-                .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/auth/login", "/api/auth/refresh", "/api/auth/logout").permitAll()
+                        .requestMatchers("/error").permitAll()
+                        .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, exception) -> {
-                            response.setHeader("WWW-Authenticate", "Basic realm=\\"FabricLedger\\"");
+                            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer realm=\\"FabricLedger\\"");
                             writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
-                                    "Unauthorized", "Authentication required: send HTTP Basic credentials.");
+                                    "Unauthorized", "Authentication required: send a valid Bearer access token.");
                         })
                         .accessDeniedHandler((request, response, exception) ->
                                 writeError(response, objectMapper, HttpServletResponse.SC_FORBIDDEN,
                                         "Forbidden",
-                                        "ACCESS_DENIED_ROLE: authenticated user lacks the app role required for this operation.")));
+                                        "ACCESS_DENIED_ROLE: authenticated user lacks the app role required for this operation.")))
+                .addFilterBefore(new JwtAuthenticationFilter(jwtService, apiRole, objectMapper),
+                        UsernamePasswordAuthenticationFilter.class);
         return http.build();
+    }
+
+    private static String normalizeRole(String role) {
+        String normalized = role == null ? "" : role.trim().toLowerCase(Locale.ROOT);
+        if (!ALLOWED_ROLES.contains(normalized)) {
+            throw new IllegalStateException("app.security.role must be one of " + ALLOWED_ROLES + ", got: " + role);
+        }
+        return normalized;
     }
 
     private static void writeError(HttpServletResponse response, ObjectMapper objectMapper,
@@ -803,6 +1122,60 @@ public class SecurityConfig {
         response.setStatus(status);
         response.setContentType("application/json");
         objectMapper.writeValue(response.getOutputStream(), body);
+    }
+
+    private static final class JwtAuthenticationFilter extends OncePerRequestFilter {
+        private final JwtService jwtService;
+        private final String apiRole;
+        private final ObjectMapper objectMapper;
+
+        private JwtAuthenticationFilter(JwtService jwtService, String apiRole, ObjectMapper objectMapper) {
+            this.jwtService = jwtService;
+            this.apiRole = apiRole;
+            this.objectMapper = objectMapper;
+        }
+
+        @Override
+        protected boolean shouldNotFilter(HttpServletRequest request) {
+            String path = request.getServletPath();
+            return path != null && path.startsWith("/api/auth/");
+        }
+
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+                throws ServletException, IOException {
+            String header = request.getHeader(HttpHeaders.AUTHORIZATION);
+            if (header == null || !header.startsWith("Bearer ")) {
+                chain.doFilter(request, response);
+                return;
+            }
+            String token = header.substring(7).trim();
+            if (token.isEmpty()) {
+                unauthorized(response);
+                return;
+            }
+            try {
+                JwtService.AccessTokenClaims claims = jwtService.parseAccessToken(token);
+                String tokenRole = claims.role().trim().toLowerCase(Locale.ROOT);
+                if (!apiRole.equals(tokenRole)) {
+                    unauthorized(response);
+                    return;
+                }
+                var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + tokenRole.toUpperCase(Locale.ROOT)));
+                var authentication = new UsernamePasswordAuthenticationToken(claims.username(), null, authorities);
+                SecurityContextHolder.getContext().setAuthentication(authentication);
+                chain.doFilter(request, response);
+            } catch (JwtException | IllegalArgumentException e) {
+                SecurityContextHolder.clearContext();
+                unauthorized(response);
+            }
+        }
+
+        private void unauthorized(HttpServletResponse response) throws IOException {
+            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer realm=\\"FabricLedger\\"");
+            writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
+                    "Unauthorized", "Authentication required: send a valid Bearer access token.");
+        }
     }
 }
 `,
@@ -990,17 +1363,26 @@ public class AssetController {
       name: 'application.yml',
       folder: 'Spring Boot API',
       language: 'yaml',
-      description: 'Gateway identity, peer TLS, channel, and chaincode settings. Override with FABRIC_* env vars.',
+      description: 'Gateway identity, PostgreSQL datasource, JWT auth, peer TLS, channel, and chaincode settings.',
       content: `server:
   port: 8080
 
-# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with local HTTP Basic
-# credentials (username elena, demo password elena-pw; bcrypt hash below).
+# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with a PostgreSQL-backed
+# JWT login user (username elena, demo password elena-pw; bcrypt hash in the Flyway seed).
 # Paths are resolved relative to the api/ directory when running "mvn spring-boot:run" there.
 # Every value can be overridden with an environment variable thanks to Spring relaxed binding,
-# e.g. FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
+# e.g. SPRING_DATASOURCE_URL, SPRING_DATASOURCE_USERNAME, SPRING_DATASOURCE_PASSWORD,
+# FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
 # FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CRL_PATH, FABRIC_CHANNEL_NAME,
-# FABRIC_CHAINCODE_NAME, APP_SECURITY_USERNAME, APP_SECURITY_PASSWORD, APP_SECURITY_ROLE, SERVER_PORT.
+# FABRIC_CHAINCODE_NAME, APP_SECURITY_ROLE, APP_SECURITY_JWT_SECRET,
+# APP_SECURITY_JWT_ISSUER, APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS,
+# APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS, SERVER_PORT.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fabricledger_auth
+    username: fabricledger
+    password: fabricledger
+
 fabric:
   msp-id: ManufacturerMSP
   peer-endpoint: localhost:7051
@@ -1014,14 +1396,54 @@ fabric:
   channel-name: ${ch}
   chaincode-name: ${cc}
 
-# HTTP Basic caller credential for this API process. Replace this demo credential in
-# real deployments. The password must be a Spring Security encoded value with an id
-# prefix, for example "{bcrypt}" followed by a bcrypt hash; plaintext is rejected at startup.
+# JWT-only API authentication. Users and hashed refresh tokens live in PostgreSQL
+# (see db/migration/V1__auth_schema.sql). The API process only accepts login/refresh
+# for its configured role. Replace the demo database credentials and JWT secret in
+# real deployments; the secret must be at least 32 UTF-8 bytes.
 app:
   security:
-    username: elena
-    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
     role: manufacturer
+    jwt:
+      secret: "fabricledger-demo-jwt-secret-change-me-0123456789abcdef"
+      issuer: fabricledger
+      access-token-seconds: 900
+      refresh-token-seconds: 604800
+`,
+    },
+    {
+      path: 'api/src/main/resources/db/migration/V1__auth_schema.sql',
+      name: 'V1__auth_schema.sql',
+      folder: 'Spring Boot API',
+      language: 'sql',
+      description: 'Flyway schema for JWT auth: users (bcrypt) and hashed rotating refresh tokens, plus local demo users.',
+      content: `CREATE TABLE IF NOT EXISTS app_users (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    password_hash VARCHAR(100) NOT NULL,
+    app_role VARCHAR(32) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id);
+
+-- Local demo users. Plaintext passwords are elena-pw, marcus-pw, priya-pw, and david-pw.
+-- Replace or remove these seed rows and rotate credentials before any non-local use.
+INSERT INTO app_users (username, password_hash, app_role) VALUES
+    ('elena', '$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe', 'manufacturer'),
+    ('marcus', '$2a$10$8QWscsq9e07t5ju26/VSWe7Ybvu6njzImppHIWIDArbIfzzyYwr8y', 'logistics'),
+    ('priya', '$2a$10$Okjr8pySVVLoyOxjo7hP3OOazjfq7P0ZgFK7DGLuQ5BgYEmcj96d6', 'retailer'),
+    ('david', '$2a$10$b3XSEy6gDkKkO5aocAi7IO.HdfHDYtw0vE1nVifp5QQJKIa9pGvwa', 'auditor')
+ON CONFLICT (username) DO NOTHING;
 `,
     },
     {
@@ -1029,7 +1451,7 @@ app:
       name: 'pom.xml',
       folder: 'Spring Boot API',
       language: 'xml',
-      description: 'Maven build for Spring Boot 3.3, Fabric Gateway SDK 1.5, and an executable boot JAR.',
+      description: 'Maven build for Spring Boot 3.3, Fabric Gateway SDK 1.5, PostgreSQL/Flyway, JJWT, and an executable boot JAR.',
       content: `<project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -1049,6 +1471,7 @@ app:
         <java.version>${javaVer}</java.version>
         <fabric-gateway.version>1.5.1</fabric-gateway.version>
         <grpc.version>1.63.0</grpc.version>
+        <jjwt.version>0.12.6</jjwt.version>
     </properties>
     <dependencies>
         <dependency>
@@ -1058,6 +1481,40 @@ app:
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-api</artifactId>
+            <version>\${jjwt.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-impl</artifactId>
+            <version>\${jjwt.version}</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-jackson</artifactId>
+            <version>\${jjwt.version}</version>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.hyperledger.fabric</groupId>
@@ -1095,12 +1552,13 @@ Generated for Java ${javaVer} LTS, Hyperledger Fabric 2.5, and Spring Boot 3.3.
 This bundle is the runnable companion to the FabricLedger simulator:
 
 - \`chaincode/\` — Fabric Contract API chaincode (Java, Genson) with six transactions, MSPID checks, X.509 \`role\` attribute RBAC, and custody/state guards.
-- \`api/\` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK, with HTTP Basic caller authentication and edge role checks (defense in depth on top of chaincode RBAC).
+- \`api/\` — Spring Boot 3 REST gateway using the official Fabric Gateway gRPC SDK, with PostgreSQL-backed JWT login/refresh/logout and edge role checks (defense in depth on top of chaincode RBAC).
 - \`README.md\` — setup, deployment, and API usage.
 
 ## 1. Prerequisites
 
 - JDK ${javaVer} (\`java -version\`), Gradle 8.x (\`gradle -version\`), Maven 3.9+ (\`mvn -version\`).
+- PostgreSQL 14+ reachable from the API process (the default \`application.yml\` expects \`jdbc:postgresql://localhost:5432/fabricledger_auth\` with user/password \`fabricledger\`/\`fabricledger\`). Flyway creates the auth tables and demo users automatically on startup.
 - Docker Engine with Docker Compose, plus Hyperledger Fabric 2.5 binaries (\`peer\`, \`fabric-ca-client\`, \`configtxgen\`, \`osnadmin\`) and \`jq\` on \`PATH\`.
 - A Fabric network on channel **${ch}** with four organizations whose MSP IDs are \`ManufacturerMSP\`, \`LogisticsMSP\`, \`RetailerMSP\`, and \`AuditorMSP\`. The chaincode hardcodes these MSP IDs. The examples use domains \`manufacturer.example.com\`, \`logistics.example.com\`, \`retailer.example.com\`, and \`auditor.example.com\`, with CAs \`ca-manufacturer\`, \`ca-logistics\`, \`ca-retailer\`, and \`ca-auditor\`.
 - The commands below assume \`fabric-samples\` is cloned **inside this bundle root** (next to \`chaincode/\` and \`api/\`), and that the network was created with Fabric CAs (\`-ca\`), so each org has an admin MSP and CA TLS certificate on disk.
@@ -1210,11 +1668,17 @@ For any other Fabric network, run the equivalent \`peer lifecycle chaincode\` pa
 
 ## 4. Configure and Run the Spring Boot Gateway API
 
-\`api/src/main/resources/application.yml\` defaults to ManufacturerMSP / Elena and channel \`${ch}\` / chaincode \`${cc}\`:
+\`api/src/main/resources/application.yml\` defaults to ManufacturerMSP / Elena, PostgreSQL auth, and channel \`${ch}\` / chaincode \`${cc}\`:
 
 \`\`\`yaml
 server:
   port: 8080
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fabricledger_auth
+    username: fabricledger
+    password: fabricledger
 
 fabric:
   msp-id: ManufacturerMSP
@@ -1229,12 +1693,15 @@ fabric:
 
 app:
   security:
-    username: elena
-    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
     role: manufacturer
+    jwt:
+      secret: "fabricledger-demo-jwt-secret-change-me-0123456789abcdef"
+      issuer: fabricledger
+      access-token-seconds: 900
+      refresh-token-seconds: 604800
 \`\`\`
 
-Paths are resolved relative to the \`api/\` directory when you run Maven there. Start the API:
+Paths are resolved relative to the \`api/\` directory when you run Maven there. Start the API (it runs Flyway migration \`db/migration/V1__auth_schema.sql\` against PostgreSQL on startup):
 
 \`\`\`bash
 cd api
@@ -1243,13 +1710,18 @@ mvn spring-boot:run
 mvn -DskipTests package && java -jar target/fabric-coldchain-api-1.2.0.jar
 \`\`\`
 
-Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: \`FABRIC_MSP_ID\`, \`FABRIC_PEER_ENDPOINT\`, \`FABRIC_OVERRIDE_AUTH\`, \`FABRIC_TLS_CERT_PATH\`, \`FABRIC_USER_CERT_PATH\`, \`FABRIC_PRIVATE_KEY_PATH\`, \`FABRIC_CRL_PATH\`, \`FABRIC_CHANNEL_NAME\`, \`FABRIC_CHAINCODE_NAME\`, \`APP_SECURITY_USERNAME\`, \`APP_SECURITY_PASSWORD\`, \`APP_SECURITY_ROLE\`, and \`SERVER_PORT\`.
+Every property can be overridden with an environment variable (Spring relaxed binding), without editing the YAML: \`SPRING_DATASOURCE_URL\`, \`SPRING_DATASOURCE_USERNAME\`, \`SPRING_DATASOURCE_PASSWORD\`, \`FABRIC_MSP_ID\`, \`FABRIC_PEER_ENDPOINT\`, \`FABRIC_OVERRIDE_AUTH\`, \`FABRIC_TLS_CERT_PATH\`, \`FABRIC_USER_CERT_PATH\`, \`FABRIC_PRIVATE_KEY_PATH\`, \`FABRIC_CRL_PATH\`, \`FABRIC_CHANNEL_NAME\`, \`FABRIC_CHAINCODE_NAME\`, \`APP_SECURITY_ROLE\`, \`APP_SECURITY_JWT_SECRET\`, \`APP_SECURITY_JWT_ISSUER\`, \`APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS\`, \`APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS\`, and \`SERVER_PORT\`.
 
-**API caller authentication and edge authorization.** The starter enables stateless HTTP Basic authentication (\`spring-boot-starter-security\`) in \`SecurityConfig.java\`. Every request must send credentials for the single user configured for that API process (\`APP_SECURITY_USERNAME\`, \`APP_SECURITY_PASSWORD\`, \`APP_SECURITY_ROLE\`). The password must be an encoded Spring Security value with an id prefix such as \`{bcrypt}$2a$10$...\`; plaintext is rejected at startup. The default YAML hash is the local demo credential \`elena:elena-pw\`; replace it. Missing or wrong credentials return JSON \`401\` (\`WWW-Authenticate: Basic realm="FabricLedger"\`), and an authenticated user whose app role is not allowed for a write endpoint gets JSON \`403\` with \`ACCESS_DENIED_ROLE\` before the chaincode is called. Endpoint roles mirror the chaincode: create/dispatch/recall require \`manufacturer\`, checkpoint requires \`logistics\`, flag-excursion requires \`logistics\` or \`retailer\`, deliver requires \`retailer\`, and all read endpoints require any authenticated user. The chaincode still enforces MSP + X.509 \`role\` independently; HTTP Basic without TLS is for local development only.
+**JWT authentication, PostgreSQL persistence, and edge authorization.** The starter is stateless: no HTTP Basic, form login, or server session. \`SecurityConfig.java\` permits only \`POST /api/auth/login\`, \`POST /api/auth/refresh\`, and \`POST /api/auth/logout\`; every other request needs \`Authorization: Bearer <access-token>\`.
+
+- \`POST /api/auth/login\` accepts \`{"username","password"}\` and checks the bcrypt hash in PostgreSQL table \`app_users\`. The user's \`app_role\` must match the API process role \`APP_SECURITY_ROLE\`; a valid user for another role is rejected with \`401\`. Success returns \`{"accessToken","refreshToken","tokenType":"Bearer","expiresIn":900,"role","username"}\`. Demo users seeded by the local migration: \`elena / elena-pw\` (\`manufacturer\`), \`marcus / marcus-pw\` (\`logistics\`), \`priya / priya-pw\` (\`retailer\`), \`david / david-pw\` (\`auditor\`). Replace or remove these before any non-local use.
+- Access tokens are HS256 JWTs signed with \`APP_SECURITY_JWT_SECRET\` (must be at least 32 UTF-8 bytes; the default is a demo value), issued with \`iss\`, \`sub\`, \`role\`, \`iat\`, and \`exp\`, and short-lived (\`APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS\`, default 900). The JWT filter parses the token, requires the token \`role\` to equal the API's configured \`APP_SECURITY_ROLE\`, and maps it to a \`ROLE_<ROLE>\` authority. Missing, invalid, expired, or wrong-API tokens return JSON \`401\` with \`WWW-Authenticate: Bearer realm="FabricLedger"\`.
+- Refresh tokens are opaque 256-bit random strings. Only their SHA-256 hex hash is stored in PostgreSQL \`refresh_tokens\` with expiry and revocation timestamps. \`POST /api/auth/refresh\` accepts \`{"refreshToken"}\`, revokes the presented token, and returns a new access + refresh pair (rotation); reused, expired, revoked, or wrong-API refresh tokens return \`401\`. \`POST /api/auth/logout\` accepts \`{"refreshToken"}\` and revokes it (returns \`204\`). Stateless access tokens are not revoked by logout and stay valid until expiry.
+- Edge role checks (\`@PreAuthorize\`) mirror the chaincode: create/dispatch/recall require \`manufacturer\`, checkpoint requires \`logistics\`, flag-excursion requires \`logistics\` or \`retailer\`, deliver requires \`retailer\`, and all read endpoints require any authenticated role. A token role that lacks the endpoint role gets JSON \`403\` with \`ACCESS_DENIED_ROLE\` before the chaincode is called. The chaincode still enforces MSP + X.509 \`role\` independently. The demo setup serves plain HTTP without TLS and uses a shared demo JWT secret/database password; this is for local development only.
 
 **Revocation check at startup.** When \`fabric.crl-path\` (\`FABRIC_CRL_PATH\`) points at a PEM CRL, \`FabricGatewayConfig\` refuses to start the API if the configured \`fabric.user-cert-path\` certificate is listed as revoked. Leave it empty to disable the local check. This catches a revoked API identity at the edge; peers also require the CRL to be in the channel MSP configuration before they reject the revoked certificate on-chain.
 
-One API process authenticates as exactly one Fabric identity. To act as another role, start another instance on a different port with that user's certificate, key, MSP, peer endpoint, and TLS hostname override. For example, LogisticsMSP / Marcus on port 8081:
+One API process authenticates as exactly one Fabric identity and accepts only the matching app role. To act as another role, start another instance on a different port with that user's certificate, key, MSP, peer endpoint, TLS hostname override, and \`APP_SECURITY_ROLE\` (all instances may share the PostgreSQL database and JWT secret). For example, LogisticsMSP / Marcus on port 8081:
 
 \`\`\`bash
 export SERVER_PORT=8081
@@ -1258,6 +1730,7 @@ export FABRIC_PEER_ENDPOINT=localhost:9051
 export FABRIC_OVERRIDE_AUTH=peer0.logistics.example.com
 export FABRIC_USER_CERT_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/signcerts/marcus@logistics.example.com-cert.pem"
 export FABRIC_PRIVATE_KEY_PATH="../fabric-samples/test-network/organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp/keystore/priv_sk"
+export APP_SECURITY_ROLE=logistics
 cd api && mvn spring-boot:run
 \`\`\`
 
@@ -1276,19 +1749,22 @@ For the Retailer instance set \`FABRIC_USER_CERT_PATH\` / \`FABRIC_PRIVATE_KEY_P
 
 Base URL: \`http://localhost:8080\` (or \`SERVER_PORT\`). Every endpoint produces JSON. Successful writes return the updated lot JSON; reads return chaincode JSON. Chaincode rejections are mapped to \`{"status": <http>, "error": "<reason>", "message": "<chaincode message>"}\` (404 for missing lots, 403 for role/ownership denials, 409 for duplicate lots, already-recalled/already-flagged lots, recalled-lot updates and already-confirmed deliveries, otherwise 400). When endorsement produces peer error details, \`message\` contains those chaincode messages joined with \`" | "\` instead of the generic gRPC wrapper. A failed commit (for example an MVCC read conflict) returns 409 with \`"Transaction commit failed: ..."\`.
 
-| Method | Path | Chaincode transaction | Required identity | Request body |
+| Method | Path | Chaincode transaction | Required JWT role (and Fabric identity) | Request body |
 | --- | --- | --- | --- | --- |
-| GET | \`/api/shipments\` | \`getAllAssets\` | Any enrolled caller (results filtered by role/MSP) | none |
-| GET | \`/api/shipments/{id}\` | \`readAsset\` | Any enrolled caller | none |
-| GET | \`/api/shipments/{id}/history\` | \`getAssetHistory\` | Any enrolled caller (Auditor for full oversight) | none |
-| POST | \`/api/shipments\` | \`createAsset\` | \`ManufacturerMSP\` + \`role=manufacturer\` | \`{"assetId","name","category","quantity","location","temperatureC","minTempC","maxTempC"}\` |
-| POST | \`/api/shipments/{id}/dispatch\` | \`dispatchToCarrier\` | \`ManufacturerMSP\` + \`role=manufacturer\` | \`{"location","temperatureC"}\` |
-| POST | \`/api/shipments/{id}/checkpoint\` | \`logCheckpoint\` | \`LogisticsMSP\` + \`role=logistics\` | \`{"location","temperatureC"}\` |
-| POST | \`/api/shipments/{id}/flag-excursion\` | \`flagExcursion\` | \`LogisticsMSP\` + \`role=logistics\` (in custody) **or** \`RetailerMSP\` + \`role=retailer\` (inbound) | \`{"location","temperatureC"}\` |
-| POST | \`/api/shipments/{id}/deliver\` | \`confirmDelivery\` | \`RetailerMSP\` + \`role=retailer\` | \`{"location","temperatureC"}\` |
-| POST | \`/api/shipments/{id}/recall\` | \`recallAsset\` | \`ManufacturerMSP\` + \`role=manufacturer\` | optional \`{"location"}\` (defaults to the lot's current location) |
+| POST | \`/api/auth/login\` | none | Public; user role must equal this API's \`APP_SECURITY_ROLE\` | \`{"username","password"}\` |
+| POST | \`/api/auth/refresh\` | none | Public; valid unrevoked refresh token for this API's role | \`{"refreshToken"}\` |
+| POST | \`/api/auth/logout\` | none | Public; revokes the supplied refresh token | \`{"refreshToken"}\` |
+| GET | \`/api/shipments\` | \`getAllAssets\` | Any authenticated role with a token issued for this API | none |
+| GET | \`/api/shipments/{id}\` | \`readAsset\` | Any authenticated role with a token issued for this API | none |
+| GET | \`/api/shipments/{id}/history\` | \`getAssetHistory\` | Any authenticated role with a token issued for this API (Auditor for full oversight) | none |
+| POST | \`/api/shipments\` | \`createAsset\` | \`manufacturer\` (\`ManufacturerMSP\` + \`role=manufacturer\`) | \`{"assetId","name","category","quantity","location","temperatureC","minTempC","maxTempC"}\` |
+| POST | \`/api/shipments/{id}/dispatch\` | \`dispatchToCarrier\` | \`manufacturer\` (\`ManufacturerMSP\` + \`role=manufacturer\`) | \`{"location","temperatureC"}\` |
+| POST | \`/api/shipments/{id}/checkpoint\` | \`logCheckpoint\` | \`logistics\` (\`LogisticsMSP\` + \`role=logistics\`) | \`{"location","temperatureC"}\` |
+| POST | \`/api/shipments/{id}/flag-excursion\` | \`flagExcursion\` | \`logistics\` (in custody) **or** \`retailer\` (inbound) | \`{"location","temperatureC"}\` |
+| POST | \`/api/shipments/{id}/deliver\` | \`confirmDelivery\` | \`retailer\` (\`RetailerMSP\` + \`role=retailer\`) | \`{"location","temperatureC"}\` |
+| POST | \`/api/shipments/{id}/recall\` | \`recallAsset\` | \`manufacturer\` (\`ManufacturerMSP\` + \`role=manufacturer\`) | optional \`{"location"}\` (defaults to the lot's current location) |
 
-Example session with three API instances: \`$MFG\` on port 8080 (ManufacturerMSP, demo Basic user \`elena:elena-pw\`), \`$LOG\` on port 8081 (LogisticsMSP, demo \`marcus:marcus-pw\`), and \`$RET\` on port 8082 (RetailerMSP, demo \`priya:priya-pw\`).
+Example session with three API instances: \`$MFG\` on port 8080 (ManufacturerMSP, demo login \`elena / elena-pw\`), \`$LOG\` on port 8081 (LogisticsMSP, demo \`marcus / marcus-pw\`), and \`$RET\` on port 8082 (RetailerMSP, demo \`priya / priya-pw\`). Each API issues tokens only for users whose \`app_role\` matches its \`APP_SECURITY_ROLE\`, and rejects a token minted by another role's API.
 
 \`\`\`bash
 MFG=http://localhost:8080
@@ -1298,8 +1774,20 @@ RET=http://localhost:8082
 # Unauthenticated requests are rejected with HTTP 401 (JSON body):
 curl -sS -i "$MFG/api/shipments"
 
+# 0. Log in against each API and keep the access + refresh tokens:
+MFG_LOGIN=$(curl -sS -X POST "$MFG/api/auth/login" -H 'Content-Type: application/json' \\
+  -d '{"username":"elena","password":"elena-pw"}')
+MFG_TOKEN=$(echo "$MFG_LOGIN" | jq -r .accessToken)
+MFG_REFRESH=$(echo "$MFG_LOGIN" | jq -r .refreshToken)
+
+LOG_TOKEN=$(curl -sS -X POST "$LOG/api/auth/login" -H 'Content-Type: application/json' \\
+  -d '{"username":"marcus","password":"marcus-pw"}' | jq -r .accessToken)
+
+RET_TOKEN=$(curl -sS -X POST "$RET/api/auth/login" -H 'Content-Type: application/json' \\
+  -d '{"username":"priya","password":"priya-pw"}' | jq -r .accessToken)
+
 # 1. createAsset (manufacturer)
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: application/json' -d '{
+curl -sS -X POST "$MFG/api/shipments" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' -d '{
   "assetId": "LOT-2026-0201",
   "name": "Insulin Vial Crate B1",
   "category": "Cold-Chain Biologics",
@@ -1311,33 +1799,43 @@ curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments" -H 'Content-Type: applic
 }'
 
 # 2. dispatchToCarrier (manufacturer) -> owner LogisticsMSP, status In Transit
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/dispatch" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Basel Loading Dock 3","temperatureC":4.1}'
 
 # 3. logCheckpoint (logistics) -> stays In Transit while in range; out-of-range auto-flags Excursion Flagged
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Gotthard Freight Corridor","temperatureC":3.4}'
 
 # 4a. flagExcursion (logistics while in custody, or retailer for an inbound lot) -> status Excursion Flagged
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/flag-excursion" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 4b. Alternative: logCheckpoint itself auto-flags when the reading is outside [minTempC, maxTempC]
-curl -sS -u marcus:marcus-pw -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$LOG/api/shipments/LOT-2026-0201/checkpoint" -H "Authorization: Bearer $LOG_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Frankfurt Air Cargo Bay 2","temperatureC":9.4}'
 
 # 5. confirmDelivery (retailer) -> owner RetailerMSP, status Delivered
-curl -sS -u priya:priya-pw -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$RET/api/shipments/LOT-2026-0201/deliver" -H "Authorization: Bearer $RET_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Zurich Central Depot","temperatureC":5.2}'
 
 # 6. recallAsset (manufacturer) -> status Recalled, allowed once from any non-recalled state
-curl -sS -u elena:elena-pw -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H 'Content-Type: application/json' \\
+curl -sS -X POST "$MFG/api/shipments/LOT-2026-0201/recall" -H "Authorization: Bearer $MFG_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"location":"Basel Plant A"}'
 
 # Reads
-curl -sS -u elena:elena-pw "$MFG/api/shipments"
-curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201"
-curl -sS -u elena:elena-pw "$MFG/api/shipments/LOT-2026-0201/history"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments/LOT-2026-0201"
+curl -sS -H "Authorization: Bearer $MFG_TOKEN" "$MFG/api/shipments/LOT-2026-0201/history"
+
+# Refresh rotation: the old refresh token is revoked immediately, so store the new pair.
+REFRESHED=$(curl -sS -X POST "$MFG/api/auth/refresh" -H 'Content-Type: application/json' \\
+  -d "{\\"refreshToken\\":\\"$MFG_REFRESH\\"}")
+MFG_TOKEN=$(echo "$REFRESHED" | jq -r .accessToken)
+MFG_REFRESH=$(echo "$REFRESHED" | jq -r .refreshToken)
+
+# Logout revokes the refresh token (204). The short-lived access token remains valid until exp.
+curl -sS -o /dev/null -w '%{http_code}\\n' -X POST "$MFG/api/auth/logout" \\
+  -H 'Content-Type: application/json' -d "{\\"refreshToken\\":\\"$MFG_REFRESH\\"}"
 \`\`\`
 
 HTTP error responses are JSON \`{"status": <http>, "error": "<reason>", "message": "<text>"}\`. Authentication failures return \`401\`; role denials enforced at the API edge return \`403\` with a message containing \`ACCESS_DENIED_ROLE\`; chaincode rejections keep the mapping described above (404/403/409/400); commit failures return \`409\`.
@@ -1348,7 +1846,7 @@ HTTP error responses are JSON \`{"status": <http>, "error": "<reason>", "message
 - **Where admin belongs:** each organization's Fabric admin identity (\`Admin@<domain>\`, admin OU) and CA admin credential perform governance out of band (identity registration, channel membership/config updates, chaincode lifecycle approve/commit). Keep CA admin secrets private; anyone who can register identities can mint any \`role\` attribute.
 - **Identity lifecycle with Fabric CA:** register a client with \`--id.attrs 'role=<role>:ecert'\`, enroll it, and use a new identity to change a role (attributes are baked into the certificate).
 - **Offboarding / revocation:** revoke at the CA and regenerate the CRL, e.g. \`FABRIC_CA_CLIENT_HOME=<org-admin-home> fabric-ca-client revoke -e <id.name> --caname ca-<org> --gencrl --tls.certfiles <ca-cert>\` (or \`fabric-ca-client gencrl\`). Point the running API's \`FABRIC_CRL_PATH\` file/mount at the new CRL and restart it so the startup check refuses a revoked certificate. For peers to reject the revoked certificate during endorsement/validation, the CRL must also be added to that organization's MSP config in the channel configuration (channel config update signed by org admins).
-- **API edge credential:** rotate \`APP_SECURITY_PASSWORD\` (new encoded hash) when a caller leaves or changes role. HTTP Basic is a local-development stand-in; production should use OIDC/JWT or mTLS at a TLS-terminating ingress and map the authenticated principal to the Fabric identity.
+- **API users, refresh tokens, and JWT secret:** local users live in PostgreSQL \`app_users\` (bcrypt hashes) and refresh tokens in \`refresh_tokens\` (SHA-256 hashes only). Disable or delete a user row to block new logins/refreshes, and call \`POST /api/auth/logout\` or revoke rows to invalidate refresh tokens; already-issued stateless access tokens stay valid until \`exp\` (default 15 minutes), so keep access-token TTL short. Rotate \`APP_SECURITY_JWT_SECRET\` across all API instances together to invalidate every access token, and rotate database credentials with the secret manager. This local JWT/Postgres setup is still a development stand-in; production should terminate TLS, use strong per-environment secrets, and consider OIDC/mTLS at the ingress.
 
 ## 7. Chaincode State Machine and Error Codes
 
@@ -1365,8 +1863,8 @@ Error payload codes returned in \`ChaincodeException\`: \`ACCESS_DENIED_ROLE\`, 
 
 ## 8. Security and Limitations
 
-- **Development starter, not production-hardened.** The API requires HTTP Basic credentials and enforces edge role checks, but it serves plain HTTP, uses a single local demo credential per API process, has no CORS policy, and signs transactions with one local PEM private key. Do not expose it to untrusted networks.
-- **In production**, terminate TLS in front of the API, replace HTTP Basic with OAuth2/OIDC or mTLS and a secret manager, store private keys in an HSM or KMS (not an unencrypted file on disk), issue one identity per human or service with least-privilege \`role\` attributes, and propagate CA CRLs into channel MSP configuration.
+- **Development starter, not production-hardened.** The API requires JWT Bearer tokens from PostgreSQL users and enforces edge role checks, but it serves plain HTTP (tokens and passwords travel in clear text), ships shared demo credentials, a demo JWT secret, and local demo users, has no CORS policy, does not revoke stateless access tokens before expiry, has no refresh-token reuse detection beyond rotation rejection, and signs Fabric transactions with one local PEM private key. Do not expose it to untrusted networks.
+- **In production**, terminate TLS in front of the API, replace demo users/secrets with managed credentials and an OIDC/mTLS ingress (or a hardened identity service of your choice), store private keys in an HSM or KMS (not an unencrypted file on disk), issue one identity per human or service with least-privilege \`role\` attributes, restrict PostgreSQL network access and backups, and propagate CA CRLs into channel MSP configuration.
 - **RBAC trusts the CA.** The chaincode enforces MSPID + the \`role\` X.509 attribute, so CA registration policy and admin credential protection are part of your security boundary. Role attributes are fixed at enrollment; use a new identity to change a role.
 - **Single identity per API process.** Run separate instances (ports/configuration) to act as different roles; a process configured as ManufacturerMSP cannot perform logistics or retailer transactions.
 - **Four-org topology required.** MSP IDs are hardcoded to ManufacturerMSP, LogisticsMSP, RetailerMSP, and AuditorMSP. Stock test-network is a two-org network and must be adapted, including endorsement policy and deploying/approving on the participating orgs.

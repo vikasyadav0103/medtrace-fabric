@@ -27,12 +27,12 @@ fail() {
   printf '        HTTP %s body: %s\n' "$HTTP_CODE" "$RESP" >&2
 }
 
-creds_for_url() {
+token_for_url() {
   case "$1" in
-    "$M"/*) printf '%s' 'elena:elena-pw' ;;
-    "$L"/*) printf '%s' 'marcus:marcus-pw' ;;
-    "$R"/*) printf '%s' 'priya:priya-pw' ;;
-    "$A"/*) printf '%s' 'david:david-pw' ;;
+    "$M"/*) printf '%s' "$M_TOKEN" ;;
+    "$L"/*) printf '%s' "$L_TOKEN" ;;
+    "$R"/*) printf '%s' "$R_TOKEN" ;;
+    "$A"/*) printf '%s' "$A_TOKEN" ;;
     *) return 1 ;;
   esac
 }
@@ -40,12 +40,20 @@ creds_for_url() {
 wait_api() {
   local url="$1"
   local label="$2"
-  local creds="$3"
+  local user="$3"
+  local password="$4"
+  local base="${url%/api/shipments}"
   for _ in $(seq 1 90); do
-    local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' -u "$creds" "$url" || true)"
-    if [ "$code" = "200" ]; then
-      return 0
+    local login_body token code
+    login_body="$(curl -sS -X POST "$base/api/auth/login" -H 'Content-Type: application/json' \
+      -d "{\"username\":\"${user}\",\"password\":\"${password}\"}" 2>/dev/null || true)"
+    token="$(printf '%s' "$login_body" | jq -r '.accessToken // empty' 2>/dev/null || true)"
+    if [ -n "$token" ]; then
+      code="$(curl -s -o /dev/null -w '%{http_code}' \
+        -H "Authorization: Bearer ${token}" "$url" || true)"
+      if [ "$code" = "200" ]; then
+        return 0
+      fi
     fi
     sleep 2
   done
@@ -53,19 +61,29 @@ wait_api() {
   exit 1
 }
 
+login() {
+  local base="$1"
+  local username="$2"
+  local password="$3"
+  HTTP_CODE="$(curl -sS -o /tmp/smoke-resp.json -w '%{http_code}' \
+    -X POST "$base/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"${username}\",\"password\":\"${password}\"}")"
+  RESP="$(cat /tmp/smoke-resp.json)"
+}
+
 request() {
   local method="$1"
   local url="$2"
   local body="${3:-}"
-  local creds
+  local token
   if [ "$#" -ge 4 ]; then
-    creds="$4"
+    token="$4"
   else
-    creds="$(creds_for_url "$url")"
+    token="$(token_for_url "$url")"
   fi
   local args=(-sS -o /tmp/smoke-resp.json -w '%{http_code}')
-  if [ -n "$creds" ]; then
-    args+=(-u "$creds")
+  if [ -n "$token" ]; then
+    args+=(-H "Authorization: Bearer $token")
   fi
   if [ "$method" = "GET" ]; then
     HTTP_CODE="$(curl "${args[@]}" "$url")"
@@ -102,27 +120,86 @@ expect_message() {
   expect_json ".message | contains(\"${needle}\")" "$label"
 }
 
-printf '\nWaiting for all four Spring Boot Gateway APIs...\n'
-wait_api "$M/api/shipments" "Manufacturer" "elena:elena-pw"
-wait_api "$L/api/shipments" "Logistics" "marcus:marcus-pw"
-wait_api "$R/api/shipments" "Retailer" "priya:priya-pw"
-wait_api "$A/api/shipments" "Auditor" "david:david-pw"
-printf 'All four APIs are responding with authentication.\n'
+printf '\nWaiting for PostgreSQL and all four Spring Boot Gateway APIs...\n'
+wait_api "$M/api/shipments" "Manufacturer" elena elena-pw
+wait_api "$L/api/shipments" "Logistics" marcus marcus-pw
+wait_api "$R/api/shipments" "Retailer" priya priya-pw
+wait_api "$A/api/shipments" "Auditor" david david-pw
+
+printf '\nLogging in to all four APIs with PostgreSQL-backed users...\n'
+login "$M" elena elena-pw
+expect_status 200 "Manufacturer login"
+expect_json '.tokenType == "Bearer" and .role == "manufacturer" and .username == "elena" and .expiresIn == 900 and (.accessToken | split(".") | length == 3) and (.refreshToken | length > 0)' "Manufacturer login returns JWT + refresh token"
+M_TOKEN="$(printf '%s' "$RESP" | jq -r .accessToken)"
+M_REFRESH="$(printf '%s' "$RESP" | jq -r .refreshToken)"
+
+login "$L" marcus marcus-pw
+expect_status 200 "Logistics login"
+expect_json '.role == "logistics" and .username == "marcus" and (.accessToken | split(".") | length == 3) and (.refreshToken | length > 0)' "Logistics login returns JWT + refresh token"
+L_TOKEN="$(printf '%s' "$RESP" | jq -r .accessToken)"
+L_REFRESH="$(printf '%s' "$RESP" | jq -r .refreshToken)"
+
+login "$R" priya priya-pw
+expect_status 200 "Retailer login"
+expect_json '.role == "retailer" and .username == "priya" and (.accessToken | split(".") | length == 3) and (.refreshToken | length > 0)' "Retailer login returns JWT + refresh token"
+R_TOKEN="$(printf '%s' "$RESP" | jq -r .accessToken)"
+R_REFRESH="$(printf '%s' "$RESP" | jq -r .refreshToken)"
+
+login "$A" david david-pw
+expect_status 200 "Auditor login"
+expect_json '.role == "auditor" and .username == "david" and (.accessToken | split(".") | length == 3) and (.refreshToken | length > 0)' "Auditor login returns JWT + refresh token"
+A_TOKEN="$(printf '%s' "$RESP" | jq -r .accessToken)"
+A_REFRESH="$(printf '%s' "$RESP" | jq -r .refreshToken)"
 
 SUFFIX="$(date +%s)"
 LOT_A="LOT-E2E-A-${SUFFIX}"
 LOT_B="LOT-E2E-B-${SUFFIX}"
 
-printf '\n[1] Authentication, edge role checks and read endpoints\n'
+printf '\n[1] JWT authentication, refresh rotation, logout and edge role checks\n'
 request GET "$M/api/shipments" "" ""
 expect_status 401 "unauthenticated request is rejected"
 expect_message "Authentication required" "401 body explains authentication"
 
-request GET "$M/api/shipments" "" "elena:wrong-pw"
-expect_status 401 "wrong password is rejected"
+request GET "$M/api/shipments" "" "not-a-jwt"
+expect_status 401 "malformed Bearer token is rejected"
 
-request GET "$M/api/shipments" "" "marcus:marcus-pw"
-expect_status 401 "another API's credentials are rejected"
+request GET "$L/api/shipments" "" "$M_TOKEN"
+expect_status 401 "Manufacturer JWT is rejected by Logistics API"
+
+request GET "$A/api/shipments" "" "$M_TOKEN"
+expect_status 401 "Manufacturer JWT is rejected by Auditor API"
+
+login "$M" elena wrong-pw
+expect_status 401 "wrong password login is rejected"
+expect_message "Invalid username or password" "401 login body explains failure"
+
+login "$M" marcus marcus-pw
+expect_status 401 "another role's user cannot log in to Manufacturer API"
+
+login "$M" nobody nobody-pw
+expect_status 401 "unknown user login is rejected"
+
+OLD_M_REFRESH="$M_REFRESH"
+request POST "$M/api/auth/refresh" "{\"refreshToken\":\"${OLD_M_REFRESH}\"}" ""
+expect_status 200 "Manufacturer refresh rotates the token pair"
+expect_json '.tokenType == "Bearer" and .role == "manufacturer" and .username == "elena" and (.accessToken | split(".") | length == 3) and (.refreshToken | length > 0)' "refresh returns a new JWT + refresh token"
+M_TOKEN="$(printf '%s' "$RESP" | jq -r .accessToken)"
+M_REFRESH="$(printf '%s' "$RESP" | jq -r .refreshToken)"
+
+request POST "$M/api/auth/refresh" "{\"refreshToken\":\"${OLD_M_REFRESH}\"}" ""
+expect_status 401 "reused/rotated-out refresh token is rejected"
+
+request POST "$L/api/auth/refresh" "{\"refreshToken\":\"${M_REFRESH}\"}" ""
+expect_status 401 "Manufacturer refresh token is rejected by Logistics API"
+
+request POST "$R/api/auth/logout" "{\"refreshToken\":\"${R_REFRESH}\"}" ""
+expect_status 204 "Retailer logout revokes its refresh token"
+
+request POST "$R/api/auth/refresh" "{\"refreshToken\":\"${R_REFRESH}\"}" ""
+expect_status 401 "refresh after logout is rejected"
+
+request GET "$R/api/shipments" "" "$R_TOKEN"
+expect_status 200 "stateless access token remains valid after logout until expiry"
 
 for endpoint in "$M" "$L" "$R" "$A"; do
   request GET "$endpoint/api/shipments"

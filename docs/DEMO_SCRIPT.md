@@ -28,7 +28,7 @@ Useful recovery moves during a live demo:
 | 3:45–4:45 | Logistics checkpoint | Auto-flagging and sticky excursion state |
 | 4:45–6:30 | Approval Tester | Endorsement policies, offline peers, role-first rejection |
 | 6:30–7:45 | Audit Trail | Hash proof, cascade tamper detection, reset |
-| 7:45-8:45 | Java Starter Kit | Validation, normalization, 11-file export |
+| 7:45-8:45 | Java Starter Kit | Validation, normalization, 15-file export |
 | 8:45–9:00 | Wrap | Persistence and honest limits |
 
 ---
@@ -172,21 +172,21 @@ Optional if time allows: show `Any Org` committing with one peer online. It is l
 
 1. Click `Java Starter Kit` in the sidebar. Auditor can open it; Retailer cannot.
 2. Point out the defaults: `Java Package` = `com.example.fabric`, `Channel Name` = `supplychain-channel`, `Chaincode ID` = `supplychain-java`, and `Java LTS Target` with `Java 17` selected.
-3. Point out the file explorer groups: `Chaincode (Java)` (`Asset.java`, `SupplyChainContract.java`, `build.gradle`, `settings.gradle`), `Spring Boot API` (`FabricLedgerApiApplication.java`, `FabricGatewayConfig.java`, `SecurityConfig.java`, `AssetController.java`, `application.yml`, `pom.xml`), and `Overview` (`README.md`) — 11 files in total.
+3. Point out the file explorer groups: `Chaincode (Java)` (`Asset.java`, `SupplyChainContract.java`, `build.gradle`, `settings.gradle`), `Spring Boot API` (`FabricLedgerApiApplication.java`, `FabricGatewayConfig.java`, `JwtService.java`, `AuthService.java`, `AuthController.java`, `SecurityConfig.java`, `AssetController.java`, `application.yml`, `db/migration/V1__auth_schema.sql`, `pom.xml`), and `Overview` (`README.md`) — 15 files in total.
 4. Click `AssetController.java`, `SecurityConfig.java`, or `application.yml` to show the generated source. Optionally click `SupplyChainContract.java` to show the six transaction methods and the `ManufacturerMSP` / `LogisticsMSP` / `RetailerMSP` / `AuditorMSP` constants.
 5. Click `Java 21`. Preview `build.gradle`, `pom.xml`, and/or `README.md` to show the version references changed to 21.
 6. **Show validation:** clear the `Java Package` field (or type a leading digit) and keep focus there. Expected:
    - Inline error `Invalid Java package. Example: com.example.fabric`.
    - Alert box `Fix the generator configuration before exporting.` with the issue list.
-   - `Download All (11 files)`, `Copy`, and `Save File` are disabled, and the preview is unavailable until the configuration is valid.
+   - `Download All (15 files)`, `Copy`, and `Save File` are disabled, and the preview is unavailable until the configuration is valid.
 7. Type a valid custom package such as `com.acme.coldchain`. The preview regenerates with the normalized package paths and the alert clears. (The generator also normalizes on blur, e.g., messy channel text such as `My Channel!` becomes `mychannel`; identifier errors are what block export in the UI.)
-8. Click `Download All (11 files)`. While generating, the button reads `Building ZIP…`; then the browser downloads `supplychain-java-starter.zip` and the toast reads `Downloaded supplychain-java-starter.zip (11 files)`. The archive has a single `<chaincodeName>-starter/` root folder (here `supplychain-java-starter/` because the Chaincode ID was not changed).
+8. Click `Download All (15 files)`. While generating, the button reads `Building ZIP…`; then the browser downloads `supplychain-java-starter.zip` and the toast reads `Downloaded supplychain-java-starter.zip (15 files)`. The archive has a single `<chaincodeName>-starter/` root folder (here `supplychain-java-starter/` because the Chaincode ID was not changed).
 9. Optional if time: click `Copy` on a file (toast `Copied <file> to clipboard`, button briefly reads `Copied`) and `Save File` to download the selected file. If the browser blocks clipboard access, expect the toast `Clipboard access blocked by browser`.
-10. Click `README.md` in the `Overview` group and mention that the generated archive includes its own setup README covering prerequisites, CA role-attribute registration (`role=…:ecert`), identity lifecycle/revocation and governance, build/deploy commands, HTTP Basic API authentication, the Spring Boot endpoints, and the four-organization topology requirement.
+10. Click `README.md` in the `Overview` group and mention that the generated archive includes its own setup README covering prerequisites, CA role-attribute registration (`role=…:ecert`), identity lifecycle/revocation and governance, build/deploy commands, PostgreSQL-backed JWT authentication (`/api/auth/login`, `/api/auth/refresh`, `/api/auth/logout`), the Spring Boot endpoints, and the four-organization topology requirement.
 
 **Say (state the caveat clearly):**
 
-> The generated starter was compile/build-checked and also deployed to a local Docker/WSL four-organization Fabric 2.5 network in this workspace; the live authenticated API smoke test passed 67/67, including auth/edge-role checks, direct chaincode RBAC, and an endorsement-peer failover test. That is local verification: production TLS/OIDC, channel-MSP CRL propagation, and multi-host deployment are not implemented. Also, stock `fabric-samples/test-network` is a two-organization network and must be adapted to the four hardcoded MSP IDs.
+> The generated starter was compile/build-checked and also deployed to a local Docker/WSL four-organization Fabric 2.5 network in this workspace; the live JWT/PostgreSQL API smoke test passed 87/87 (login, refresh rotation, logout revocation, cross-API token rejection, edge-role checks, direct chaincode RBAC, full lot lifecycle). An endorsement-peer failover test and CA identity revoke/CRL startup refusal were verified earlier the same day on the pre-JWT build. That is local verification: production TLS/OIDC, channel-MSP CRL propagation, and multi-host deployment are not implemented. Also, stock `fabric-samples/test-network` is a two-organization network and must be adapted to the four hardcoded MSP IDs.
 
 ## 8:45–9:00 — Wrap
 
@@ -209,7 +209,7 @@ If you have only about five minutes, keep the spine and skip the rest:
 3. **1:25–2:05** `Dispatch to Carrier` → switch to Logistics → `Log Checkpoint` at `9.6°C` to auto-flag. Skip the sticky second checkpoint.
 4. **2:05–3:20** Switch to Manufacturer → `Approval Tester`: toggle Logistics `Off`, run `Run Transaction` under `Majority` (2/3 commits); generate a new ID, switch to `All Orgs`, run again (fails with 2/3); optionally restore peers and `Majority`, then run `Confirm Delivery` as Manufacturer to show `Test Denied Request`.
 5. **3:20–4:15** Switch to Auditor → `Audit Trail` → select `Record #1` → `Test Tamper Detection` → show the red cascade banner → `Reset Demo Ledger`.
-6. **4:15-5:00** `Java Starter Kit`: clear `Java Package` to show the inline error + disabled export, type `com.acme.coldchain`, click `Download All (11 files)`. State the local-Docker-verified / not-production-hardened caveat and finish.
+6. **4:15-5:00** `Java Starter Kit`: clear `Java Package` to show the inline error + disabled export, type `com.acme.coldchain`, click `Download All (15 files)`. State the local-Docker-verified / not-production-hardened caveat and finish.
 
 ## Optional add-ons (if you have extra time)
 

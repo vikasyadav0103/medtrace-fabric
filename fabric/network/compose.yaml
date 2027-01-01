@@ -10,6 +10,7 @@ volumes:
   peer0.logistics.example.com-data:
   peer0.retailer.example.com-data:
   peer0.auditor.example.com-data:
+  postgres-data:
 
 services:
   # ---------------------------------------------------------------------------
@@ -327,8 +328,35 @@ services:
       - fabricledger
 
   # ---------------------------------------------------------------------------
+  # PostgreSQL for API auth: bcrypt users and hashed rotating refresh tokens.
+  # Flyway creates the schema and local demo users when the APIs start.
+  # Host port 55432 avoids clashing with a local PostgreSQL on 5432 and
+  # Windows/Hyper-V excluded port ranges.
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: fabricledger-postgres
+    hostname: postgres
+    environment:
+      - POSTGRES_DB=fabricledger_auth
+      - POSTGRES_USER=fabricledger
+      - POSTGRES_PASSWORD=fabricledger
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "${FABRIC_BIND_IP:-127.0.0.1}:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fabricledger -d fabricledger_auth"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - fabricledger
+
+  # ---------------------------------------------------------------------------
   # Spring Boot Gateway APIs - one process per persona / role certificate.
   # Host ports: Manufacturer 8080, Logistics 8081, Retailer 8082, Auditor 8083.
+  # Auth is JWT Bearer: POST /api/auth/login, /refresh, /logout.
   # ---------------------------------------------------------------------------
   api-manufacturer:
     image: fabricledger-api:1.2.0
@@ -347,9 +375,17 @@ services:
       - FABRIC_OVERRIDE_AUTH=peer0.manufacturer.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/elena@manufacturer.example.com-cert.pem
       - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
-      - APP_SECURITY_USERNAME=elena
-      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe
       - APP_SECURITY_ROLE=manufacturer
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/fabricledger_auth
+      - SPRING_DATASOURCE_USERNAME=fabricledger
+      - SPRING_DATASOURCE_PASSWORD=fabricledger
+      - APP_SECURITY_JWT_SECRET=${APP_SECURITY_JWT_SECRET:-fabricledger-local-demo-jwt-secret-change-me-0123456789}
+      - APP_SECURITY_JWT_ISSUER=fabricledger
+      - APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS=900
+      - APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS=604800
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./organizations/peerOrganizations/manufacturer.example.com/users/elena@manufacturer.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/manufacturer.example.com/peers/peer0.manufacturer.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
@@ -376,9 +412,17 @@ services:
       - FABRIC_OVERRIDE_AUTH=peer0.logistics.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/marcus@logistics.example.com-cert.pem
       - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
-      - APP_SECURITY_USERNAME=marcus
-      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$8QWscsq9e07t5ju26/VSWe7Ybvu6njzImppHIWIDArbIfzzyYwr8y
       - APP_SECURITY_ROLE=logistics
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/fabricledger_auth
+      - SPRING_DATASOURCE_USERNAME=fabricledger
+      - SPRING_DATASOURCE_PASSWORD=fabricledger
+      - APP_SECURITY_JWT_SECRET=${APP_SECURITY_JWT_SECRET:-fabricledger-local-demo-jwt-secret-change-me-0123456789}
+      - APP_SECURITY_JWT_ISSUER=fabricledger
+      - APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS=900
+      - APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS=604800
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./organizations/peerOrganizations/logistics.example.com/users/marcus@logistics.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/logistics.example.com/peers/peer0.logistics.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
@@ -405,9 +449,17 @@ services:
       - FABRIC_OVERRIDE_AUTH=peer0.retailer.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/priya@retailer.example.com-cert.pem
       - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
-      - APP_SECURITY_USERNAME=priya
-      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$Okjr8pySVVLoyOxjo7hP3OOazjfq7P0ZgFK7DGLuQ5BgYEmcj96d6
       - APP_SECURITY_ROLE=retailer
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/fabricledger_auth
+      - SPRING_DATASOURCE_USERNAME=fabricledger
+      - SPRING_DATASOURCE_PASSWORD=fabricledger
+      - APP_SECURITY_JWT_SECRET=${APP_SECURITY_JWT_SECRET:-fabricledger-local-demo-jwt-secret-change-me-0123456789}
+      - APP_SECURITY_JWT_ISSUER=fabricledger
+      - APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS=900
+      - APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS=604800
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./organizations/peerOrganizations/retailer.example.com/users/priya@retailer.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/retailer.example.com/peers/peer0.retailer.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro
@@ -434,9 +486,17 @@ services:
       - FABRIC_OVERRIDE_AUTH=peer0.auditor.example.com
       - FABRIC_USER_CERT_PATH=/fabric/certs/msp/signcerts/david@auditor.example.com-cert.pem
       - FABRIC_CRL_PATH=/fabric/certs/crl/crl.pem
-      - APP_SECURITY_USERNAME=david
-      - APP_SECURITY_PASSWORD={bcrypt}$$2a$$10$$b3XSEy6gDkKkO5aocAi7IO.HdfHDYtw0vE1nVifp5QQJKIa9pGvwa
       - APP_SECURITY_ROLE=auditor
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/fabricledger_auth
+      - SPRING_DATASOURCE_USERNAME=fabricledger
+      - SPRING_DATASOURCE_PASSWORD=fabricledger
+      - APP_SECURITY_JWT_SECRET=${APP_SECURITY_JWT_SECRET:-fabricledger-local-demo-jwt-secret-change-me-0123456789}
+      - APP_SECURITY_JWT_ISSUER=fabricledger
+      - APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS=900
+      - APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS=604800
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./organizations/peerOrganizations/auditor.example.com/users/david@auditor.example.com/msp:/fabric/certs/msp:ro
       - ./organizations/peerOrganizations/auditor.example.com/peers/peer0.auditor.example.com/tls/ca.crt:/fabric/certs/tls/ca.crt:ro

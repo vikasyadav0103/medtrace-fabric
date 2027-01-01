@@ -240,7 +240,7 @@ export interface CodeFile {
   path: string;
   name: string;
   folder: string;
-  language: 'java' | 'gradle' | 'xml' | 'yaml' | 'properties' | 'md';
+  language: 'java' | 'gradle' | 'xml' | 'yaml' | 'properties' | 'sql' | 'md';
   description: string;
   content: string;
 }

@@ -1,13 +1,22 @@
 server:
   port: 8080
 
-# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with local HTTP Basic
-# credentials (username elena, demo password elena-pw; bcrypt hash below).
+# Defaults act as ManufacturerMSP / Elena (role=manufacturer) with a PostgreSQL-backed
+# JWT login user (username elena, demo password elena-pw; bcrypt hash in the Flyway seed).
 # Paths are resolved relative to the api/ directory when running "mvn spring-boot:run" there.
 # Every value can be overridden with an environment variable thanks to Spring relaxed binding,
-# e.g. FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
+# e.g. SPRING_DATASOURCE_URL, SPRING_DATASOURCE_USERNAME, SPRING_DATASOURCE_PASSWORD,
+# FABRIC_MSP_ID, FABRIC_PEER_ENDPOINT, FABRIC_OVERRIDE_AUTH, FABRIC_TLS_CERT_PATH,
 # FABRIC_USER_CERT_PATH, FABRIC_PRIVATE_KEY_PATH, FABRIC_CRL_PATH, FABRIC_CHANNEL_NAME,
-# FABRIC_CHAINCODE_NAME, APP_SECURITY_USERNAME, APP_SECURITY_PASSWORD, APP_SECURITY_ROLE, SERVER_PORT.
+# FABRIC_CHAINCODE_NAME, APP_SECURITY_ROLE, APP_SECURITY_JWT_SECRET,
+# APP_SECURITY_JWT_ISSUER, APP_SECURITY_JWT_ACCESS_TOKEN_SECONDS,
+# APP_SECURITY_JWT_REFRESH_TOKEN_SECONDS, SERVER_PORT.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fabricledger_auth
+    username: fabricledger
+    password: fabricledger
+
 fabric:
   msp-id: ManufacturerMSP
   peer-endpoint: localhost:7051
@@ -21,11 +30,15 @@ fabric:
   channel-name: supplychain-channel
   chaincode-name: supplychain-java
 
-# HTTP Basic caller credential for this API process. Replace this demo credential in
-# real deployments. The password must be a Spring Security encoded value with an id
-# prefix, for example "{bcrypt}" followed by a bcrypt hash; plaintext is rejected at startup.
+# JWT-only API authentication. Users and hashed refresh tokens live in PostgreSQL
+# (see db/migration/V1__auth_schema.sql). The API process only accepts login/refresh
+# for its configured role. Replace the demo database credentials and JWT secret in
+# real deployments; the secret must be at least 32 UTF-8 bytes.
 app:
   security:
-    username: elena
-    password: "{bcrypt}$2a$10$wnVYJtz4ooZlBt.RrA70EOLp9hAsGpXBaiEPOsIRkL1qr2MvyLEPe"
     role: manufacturer
+    jwt:
+      secret: "fabricledger-demo-jwt-secret-change-me-0123456789abcdef"
+      issuer: fabricledger
+      access-token-seconds: 900
+      refresh-token-seconds: 604800

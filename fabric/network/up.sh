@@ -8,6 +8,8 @@
 # Optional env (or set in fabric/network/.env, see .env.example):
 #   FABRIC_BIND_IP=127.0.0.1   Host IP to bind published ports to (default: 127.0.0.1).
 #                              Use 0.0.0.0 for all interfaces, or a specific LAN IP.
+#   APP_SECURITY_JWT_SECRET=... Shared HS256 JWT secret for the four APIs (min 32 UTF-8
+#                              bytes). Defaults to the local demo secret in compose.yaml.
 #   RUN_SMOKE_TEST=0           Skip the end-to-end API/chaincode smoke test.
 set -euo pipefail
 
@@ -68,9 +70,9 @@ tools_run /network/scripts/channel.sh
 step "5/7 Installing, approving and committing the Java chaincode on all four organizations"
 tools_run /network/scripts/chaincode.sh
 
-step "6/7 Building and starting the CCAAS chaincode server and four Spring Boot Gateway APIs"
+step "6/7 Building and starting PostgreSQL, the CCAAS chaincode server and four Spring Boot Gateway APIs"
 docker compose --profile chaincode --env-file ccaas.env up -d --build chaincode
-docker compose up -d --build api-manufacturer api-logistics api-retailer api-auditor
+docker compose up -d --build postgres api-manufacturer api-logistics api-retailer api-auditor
 
 step "7/7 Verifying the live Fabric network through the Spring Boot APIs"
 if [ "$RUN_SMOKE_TEST" = "1" ]; then
@@ -85,11 +87,13 @@ FabricLedger live network is up.
   Bind IP:    ${FABRIC_BIND_IP} (change in fabric/network/.env, see .env.example)
   Channel:    ${CHANNEL_NAME}
   Chaincode:  ${CC_NAME} (Java CCAAS, endorsement AND(ManufacturerMSP, LogisticsMSP, RetailerMSP))
-  APIs:       http://${DISPLAY_HOST}:8080  ManufacturerMSP (HTTP Basic elena:elena-pw, role=manufacturer)
-              http://${DISPLAY_HOST}:8081  LogisticsMSP    (HTTP Basic marcus:marcus-pw, role=logistics)
-              http://${DISPLAY_HOST}:8082  RetailerMSP     (HTTP Basic priya:priya-pw, role=retailer)
-              http://${DISPLAY_HOST}:8083  AuditorMSP      (HTTP Basic david:david-pw, role=auditor)
-  Auth note:  demo HTTP Basic credentials live in compose.yaml / application.yml; replace before any non-local use.
+  APIs:       http://${DISPLAY_HOST}:8080  ManufacturerMSP (role=manufacturer, demo user elena / elena-pw)
+              http://${DISPLAY_HOST}:8081  LogisticsMSP    (role=logistics,    demo user marcus / marcus-pw)
+              http://${DISPLAY_HOST}:8082  RetailerMSP     (role=retailer,     demo user priya / priya-pw)
+              http://${DISPLAY_HOST}:8083  AuditorMSP      (role=auditor,      demo user david / david-pw)
+  Auth:       POST /api/auth/login returns Bearer JWT + refresh token; /refresh rotates; /logout revokes refresh token.
+  Postgres:   ${DISPLAY_HOST}:55432 (db fabricledger_auth, user fabricledger, local demo password in compose.yaml)
+  Auth note:  demo users/passwords live in the Flyway seed (V1__auth_schema.sql) and the JWT secret in compose.yaml; replace before any non-local use.
   Identity:   docker compose --profile tools run --rm --no-deps tools /network/scripts/identity.sh --help
   Tear down:  bash fabric/network/down.sh
 EOF
